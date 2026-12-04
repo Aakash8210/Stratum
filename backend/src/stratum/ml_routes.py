@@ -22,6 +22,13 @@ from stratum.ml.pipeline import (
     predict_from_bundle,
     train_and_evaluate_models,
 )
+from stratum.ml.storage import (
+    check_user_artifact_storage_quota,
+    delete_gridfs_artifact,
+    materialize_gridfs_artifact,
+    resolve_storage_backend,
+    upload_artifact_to_gridfs,
+)
 from stratum.models import utc_iso_now
 from stratum.simulation import TopologySpec
 from stratum.version_routes import _require_project
@@ -64,7 +71,10 @@ def _safe_artifact_path(root: Path, raw_path: str) -> Path:
 
 
 def _public_ml_doc(doc: dict) -> dict:
-    return {"id": doc["_id"], **{k: v for k, v in doc.items() if k not in ("_id", "artifactPath")}}
+    return {
+        "id": doc["_id"],
+        **{k: v for k, v in doc.items() if k not in ("_id", "artifactPath", "gridfsFileId")},
+    }
 
 
 @ml_router.post("/datasets/generate", status_code=status.HTTP_201_CREATED)
@@ -75,6 +85,12 @@ async def create_dataset(
 ) -> dict:
     db: DatabaseManager = request.app.state.db
     await db.ensure_initialized()
+    if 0 < db.settings.memory_limit_mb <= 512 and payload.numConfigs * payload.replicationsPerConfig > 200:
+        raise AppError(
+            422,
+            "workload_too_large",
+            "Dataset generation exceeds 512 MB deployment memory budget; reduce numConfigs or replicationsPerConfig.",
+        )
     async with user_quota_lock(request, user.user_id):
         async with atomic_quota_reservation(
             db,
@@ -93,13 +109,46 @@ async def create_dataset(
                 replications_per_config=payload.replicationsPerConfig,
                 seed=payload.seed,
             )
+            local_csv = Path(meta["artifactPath"])
+            size_bytes = local_csv.stat().st_size if local_csv.exists() else 0
+            await check_user_artifact_storage_quota(db, user.user_id, size_bytes)
+
+            storage_fields: dict = {"storageBackend": "local", "sizeBytes": size_bytes}
+            uploaded_fid: str | None = None
+            if resolve_storage_backend(db.settings) == "gridfs":
+                uploaded_fid, size_bytes = await upload_artifact_to_gridfs(
+                    db,
+                    owner_id=user.user_id,
+                    artifact_id=meta["id"],
+                    kind="ml_dataset",
+                    filename=f"dataset_{meta['id']}.csv",
+                    local_path=local_csv,
+                    expected_sha256=meta["sha256"],
+                )
+                storage_fields = {
+                    "storageBackend": "gridfs",
+                    "gridfsFileId": uploaded_fid,
+                    "sizeBytes": size_bytes,
+                }
+                local_csv.unlink(missing_ok=True)
+
             doc = {
                 "_id": meta["id"],
                 "ownerId": user.user_id,
-                **{k: v for k, v in meta.items() if k != "id"},
+                **{
+                    k: v
+                    for k, v in meta.items()
+                    if k not in ("id", "artifactPath") or storage_fields["storageBackend"] == "local"
+                },
+                **storage_fields,
                 "createdAt": utc_iso_now(),
             }
-            await db.ml_datasets.insert_one(doc)
+            try:
+                await db.ml_datasets.insert_one(doc)
+            except Exception:
+                if uploaded_fid is not None:
+                    await delete_gridfs_artifact(db, uploaded_fid)
+                raise
     return _public_ml_doc(doc)
 
 
@@ -134,7 +183,17 @@ async def train_model(
             if ds is None:
                 raise AppError(404, "dataset_not_found", "Dataset not found.")
             user_root = safe_user_artifact_root(_artifact_root(db), user.user_id)
-            ds_path = _safe_artifact_path(user_root, ds["artifactPath"])
+            ds_is_temp = False
+            if ds.get("storageBackend") == "gridfs":
+                ds_path = await materialize_gridfs_artifact(db, ds, owner_id=user.user_id, suffix=".csv")
+                ds_is_temp = True
+            else:
+                raw_path = ds.get("artifactPath")
+                if not raw_path:
+                    raise AppError(404, "artifact_unavailable", "Dataset artifact is unavailable on this host.")
+                ds_path = _safe_artifact_path(user_root, raw_path)
+                if not ds_path.exists():
+                    raise AppError(404, "artifact_unavailable", "Dataset artifact file is missing on this host.")
             try:
                 meta = await asyncio.to_thread(
                     train_and_evaluate_models,
@@ -145,14 +204,50 @@ async def train_model(
                 )
             except ValueError as exc:
                 raise AppError(422, "training_error", str(exc)) from exc
+            finally:
+                if ds_is_temp:
+                    ds_path.unlink(missing_ok=True)
+
+            local_model = Path(meta["artifactPath"])
+            size_bytes = local_model.stat().st_size if local_model.exists() else 0
+            await check_user_artifact_storage_quota(db, user.user_id, size_bytes)
+
+            storage_fields: dict = {"storageBackend": "local", "sizeBytes": size_bytes}
+            uploaded_fid: str | None = None
+            if resolve_storage_backend(db.settings) == "gridfs":
+                uploaded_fid, size_bytes = await upload_artifact_to_gridfs(
+                    db,
+                    owner_id=user.user_id,
+                    artifact_id=meta["id"],
+                    kind="ml_model",
+                    filename=f"model_{meta['id']}.joblib",
+                    local_path=local_model,
+                    expected_sha256=meta["sha256"],
+                )
+                storage_fields = {
+                    "storageBackend": "gridfs",
+                    "gridfsFileId": uploaded_fid,
+                    "sizeBytes": size_bytes,
+                }
+                local_model.unlink(missing_ok=True)
 
             doc = {
                 "_id": meta["id"],
                 "ownerId": user.user_id,
-                **{k: v for k, v in meta.items() if k != "id"},
+                **{
+                    k: v
+                    for k, v in meta.items()
+                    if k not in ("id", "artifactPath") or storage_fields["storageBackend"] == "local"
+                },
+                **storage_fields,
                 "createdAt": utc_iso_now(),
             }
-            await db.ml_models.insert_one(doc)
+            try:
+                await db.ml_models.insert_one(doc)
+            except Exception:
+                if uploaded_fid is not None:
+                    await delete_gridfs_artifact(db, uploaded_fid)
+                raise
     return _public_ml_doc(doc)
 
 
@@ -214,13 +309,28 @@ async def predict_architecture(
         }
 
     user_root = safe_user_artifact_root(_artifact_root(db), user.user_id)
-    model_path = _safe_artifact_path(user_root, model_doc["artifactPath"])
+    model_is_temp = False
+    if model_doc.get("storageBackend") == "gridfs":
+        model_path = await materialize_gridfs_artifact(
+            db, model_doc, owner_id=user.user_id, suffix=".joblib"
+        )
+        model_is_temp = True
+    else:
+        raw_path = model_doc.get("artifactPath")
+        if not raw_path:
+            raise AppError(404, "artifact_unavailable", "Model artifact is unavailable on this host.")
+        model_path = _safe_artifact_path(user_root, raw_path)
+        if not model_path.exists():
+            raise AppError(404, "artifact_unavailable", "Model artifact file is missing on this host.")
     try:
         bundle = await asyncio.to_thread(
             load_verified_model_bundle, model_path, model_doc["sha256"]
         )
     except ValueError as exc:
         raise AppError(500, "model_integrity_error", "Model artifact failed integrity verification.") from exc
+    finally:
+        if model_is_temp:
+            model_path.unlink(missing_ok=True)
     raw_preds = await asyncio.to_thread(predict_from_bundle, bundle, elig.features)
 
     evaluations = model_doc.get("evaluations", {})

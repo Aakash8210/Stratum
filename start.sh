@@ -16,7 +16,13 @@ fi
 
 export MONGODB_URI="${MONGODB_URI:-mongodb://127.0.0.1:27018}"
 export MONGODB_DATABASE="${MONGODB_DATABASE:-stratum}"
-export MONGODB_TIMEOUT_MS="${MONGODB_TIMEOUT_MS:-2000}"
+IS_LOCAL_MONGODB=0
+if [[ "$MONGODB_URI" == mongodb://127.0.0.1* || "$MONGODB_URI" == mongodb://localhost* || "$MONGODB_URI" == "mongodb://[::1]"* ]]; then
+  IS_LOCAL_MONGODB=1
+  export MONGODB_TIMEOUT_MS="${MONGODB_TIMEOUT_MS:-2000}"
+else
+  export MONGODB_TIMEOUT_MS="${MONGODB_TIMEOUT_MS:-10000}"
+fi
 if [[ -z "${ARTIFACT_DIR:-}" ]]; then
   export ARTIFACT_DIR="$ROOT/.runtime/artifacts/ml"
 elif [[ "${ARTIFACT_DIR}" != /* ]]; then
@@ -62,7 +68,11 @@ if is_pid_alive "$PID_DIR/api.pid" && is_pid_alive "$PID_DIR/worker.pid" && is_p
   echo "STRATUM is already running."
   printf '  App UI:   http://127.0.0.1:5173\n'
   printf '  API Docs: http://127.0.0.1:8000/docs\n'
+  if [[ "$IS_LOCAL_MONGODB" -eq 1 ]]; then
   printf '  Compass:  %s\n' "$MONGODB_URI"
+else
+  printf '  MongoDB:  Remote/Atlas configured (URI redacted)\n'
+fi
   printf '  Database: %s\n' "$MONGODB_DATABASE"
   exit 0
 fi
@@ -97,8 +107,10 @@ is_stratum_mongod() {
   [[ "$owner" == "$(id -un)" && "$cmd" == *"mongod"* && "$cmd" == *"--port 27018"* && "$cmd" == *"--dbpath $ROOT/.runtime/mongodb"* ]]
 }
 
-# 4. Reuse verified STRATUM MongoDB on 27018 or start project-local mongod
-if port_open 127.0.0.1 27018; then
+# 4. Reuse verified STRATUM MongoDB on 27018 or start project-local mongod (only for local URIs)
+if [[ "$IS_LOCAL_MONGODB" -eq 0 ]]; then
+  echo "Using remote/Atlas MongoDB URI (skipping local mongod startup)."
+elif port_open 127.0.0.1 27018; then
   existing_mpid="$(lsof -nP -iTCP:27018 -sTCP:LISTEN -t 2>/dev/null | head -n1 || true)"
   if [[ -n "$existing_mpid" ]] && is_stratum_mongod "$existing_mpid"; then
     echo "$existing_mpid" > "$PID_DIR/mongodb.pid"
@@ -180,6 +192,10 @@ fi
 printf 'STRATUM started successfully.\n'
 printf '  App UI:   http://127.0.0.1:5173\n'
 printf '  API Docs: http://127.0.0.1:8000/docs\n'
-printf '  Compass:  %s\n' "$MONGODB_URI"
+if [[ "$IS_LOCAL_MONGODB" -eq 1 ]]; then
+  printf '  Compass:  %s\n' "$MONGODB_URI"
+else
+  printf '  MongoDB:  Remote/Atlas configured (URI redacted)\n'
+fi
 printf '  Database: %s\n' "$MONGODB_DATABASE"
 printf '  Logs:     %s\n' "$LOG_DIR"

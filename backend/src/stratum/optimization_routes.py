@@ -44,6 +44,14 @@ async def create_optimization_study(
 ) -> dict:
     db: DatabaseManager = request.app.state.db
     await db.ensure_initialized()
+    if 0 < db.settings.memory_limit_mb <= 512:
+        total_evals = payload.maxCandidates * payload.screeningSeeds + payload.validationSeeds
+        if total_evals > 250:
+            raise AppError(
+                422,
+                "workload_too_large",
+                "Optimization sweep exceeds 512 MB deployment memory budget; reduce maxCandidates, screeningSeeds, or validationSeeds.",
+            )
     await _require_project(db, project_id, owner_id=user.user_id)
 
     arch = await db.architecture_versions.find_one(

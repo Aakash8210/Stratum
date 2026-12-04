@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 
 from stratum.auth_routes import auth_router, webhook_router
 from stratum.config import Settings
@@ -15,6 +16,7 @@ from stratum.pricing_routes import pricing_router
 from stratum.report_routes import report_router
 from stratum.routes import health_router, projects_router
 from stratum.version_routes import versions_router
+from stratum.worker import EmbeddedWorkerSupervisor
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -25,14 +27,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db = DatabaseManager(resolved_settings)
         app.state.db = db
         await db.startup()
+        supervisor: EmbeddedWorkerSupervisor | None = None
+        if resolved_settings.embedded_worker_enabled:
+            supervisor = EmbeddedWorkerSupervisor(
+                base_delay_s=resolved_settings.worker_restart_base_delay_s,
+                max_delay_s=resolved_settings.worker_restart_max_delay_s,
+                max_restarts=resolved_settings.worker_max_restarts,
+            )
+            app.state.worker_supervisor = supervisor
+            await supervisor.start()
         try:
             yield
         finally:
+            if supervisor is not None:
+                await supervisor.stop()
             await db.close()
 
     app = FastAPI(title="STRATUM API", version="0.1.0", lifespan=lifespan)
     app.state.settings = resolved_settings
     register_exception_handlers(app)
+
+    cors_origin_hosts = {
+        (urlparse(o).hostname or "").lower()
+        for o in resolved_settings.cors_origins
+        if urlparse(o).hostname
+    }
+    allowed_origin_hosts = {h.lower() for h in resolved_settings.allowed_hosts} | cors_origin_hosts
+
+    if resolved_settings.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(resolved_settings.cors_origins),
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
 
     @app.middleware("http")
     async def enforce_allowed_hosts(request: Request, call_next):
@@ -43,7 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         origin_header = request.headers.get("origin")
         if origin_header:
             origin_host = (urlparse(origin_header).hostname or "").lower()
-            if origin_host not in resolved_settings.allowed_hosts:
+            if origin_host not in allowed_origin_hosts:
                 return error_response(403, "invalid_origin", "Origin header is not allowed.")
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")

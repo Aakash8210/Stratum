@@ -1,8 +1,14 @@
+import logging
+from typing import Any
+
+import certifi
 from pymongo import ASCENDING, DESCENDING, AsyncMongoClient
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import CollectionInvalid, PyMongoError
 
-from stratum.config import Settings
+from stratum.config import Settings, is_remote_mongodb_uri
+
+_LOG = logging.getLogger("stratum.db")
 
 PROJECTS_SCHEMA = {
     "$jsonSchema": {
@@ -40,14 +46,29 @@ USERS_SCHEMA = {
 }
 
 
+def build_mongo_client_kwargs(settings: Settings) -> dict[str, Any]:
+    """Build PyMongo client options compatible with both local mongod and Atlas M0."""
+    remote = is_remote_mongodb_uri(settings.mongodb_uri)
+    kwargs: dict[str, Any] = {
+        "serverSelectionTimeoutMS": settings.mongodb_timeout_ms,
+        "connectTimeoutMS": settings.mongodb_timeout_ms,
+        "socketTimeoutMS": max(settings.mongodb_timeout_ms, 15000) if remote else settings.mongodb_timeout_ms,
+        "maxPoolSize": settings.mongodb_max_pool_size,
+        "retryWrites": True,
+        "appname": "stratum-backend",
+    }
+    lower_uri = settings.mongodb_uri.lower()
+    if lower_uri.startswith("mongodb+srv://") or "tls=true" in lower_uri or "ssl=true" in lower_uri:
+        kwargs["tlsCAFile"] = certifi.where()
+    return kwargs
+
+
 class DatabaseManager:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.client: AsyncMongoClient = AsyncMongoClient(
             settings.mongodb_uri,
-            serverSelectionTimeoutMS=settings.mongodb_timeout_ms,
-            connectTimeoutMS=settings.mongodb_timeout_ms,
-            socketTimeoutMS=settings.mongodb_timeout_ms,
+            **build_mongo_client_kwargs(settings),
         )
         self.db = self.client[settings.mongodb_database]
         self.projects: AsyncCollection = self.db["projects"]
@@ -73,14 +94,14 @@ class DatabaseManager:
     async def ensure_initialized(self) -> None:
         if self._initialized:
             return
-        try:
-            await self.db.create_collection("projects", validator=PROJECTS_SCHEMA)
-        except CollectionInvalid:
-            await self.db.command({"collMod": "projects", "validator": PROJECTS_SCHEMA})
-        try:
-            await self.db.create_collection("users", validator=USERS_SCHEMA)
-        except CollectionInvalid:
-            await self.db.command({"collMod": "users", "validator": USERS_SCHEMA})
+        for col_name, schema in (("projects", PROJECTS_SCHEMA), ("users", USERS_SCHEMA)):
+            try:
+                await self.db.create_collection(col_name, validator=schema)
+            except CollectionInvalid:
+                try:
+                    await self.db.command({"collMod": col_name, "validator": schema})
+                except PyMongoError as exc:
+                    _LOG.warning("Skipping collMod validator update on %s: %s", col_name, type(exc).__name__)
         await self.users.create_index([("clerkUserId", ASCENDING)], unique=True)
         await self.users.create_index([("email", ASCENDING)], sparse=True)
         await self.users.create_index([("status", ASCENDING)])

@@ -1,0 +1,42 @@
+services:
+  - type: web
+    name: stratum-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install .
+    startCommand: uvicorn stratum.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health/ready
+    envVars:
+      - key: AUTH_MODE
+        value: clerk
+      - key: MONGODB_DATABASE
+        value: stratum
+      - key: MONGODB_TIMEOUT_MS
+        value: "10000"
+      - key: MONGODB_MAX_POOL_SIZE
+        value: "20"
+      - key: EMBEDDED_WORKER_ENABLED
+        value: "true"
+      - key: ARTIFACT_STORAGE_BACKEND
+        value: gridfs
+      - key: MEMORY_LIMIT_MB
+        value: "512"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
+      - key: MONGODB_URI
+        sync: false
+      - key: CLERK_PUBLISHABLE_KEY
+        sync: false
+      - key: CLERK_SECRET_KEY
+        sync: false
+      - key: CLERK_AUTHORIZED_PARTIES
+        sync: false
+      - key: ALLOWED_HOSTS
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

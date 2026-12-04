@@ -1,18 +1,15 @@
+import csv
 import hashlib
+import os
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
-import joblib
 import numpy as np
-import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.dummy import DummyRegressor
-from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
-from sklearn.linear_model import Ridge
-from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
-from sklearn.model_selection import GroupShuffleSplit
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 from stratum.ml.domain import ALLOWED_STRATEGIES, FEATURE_SCHEMA_VERSION, PARAM_RANGES, TARGETS
 from stratum.simulation import (
@@ -153,8 +150,19 @@ def generate_ml_dataset(
 
     dataset_id = str(uuid4())
     csv_path = artifact_dir / f"dataset_{dataset_id}.csv"
-    df = pd.DataFrame(rows)
-    df.to_csv(csv_path, index=False)
+    fieldnames = [
+        *NUMERIC_FEATURES,
+        *CATEGORICAL_FEATURES,
+        "config_group_id",
+        "sim_seed",
+        "mean_latency_s",
+        "p95_latency_s",
+        "throughput_rps",
+    ]
+    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
     checksum = sha256_file(csv_path)
 
     return {
@@ -165,14 +173,17 @@ def generate_ml_dataset(
         "seed": seed,
         "numConfigs": num_configs,
         "replicationsPerConfig": replications_per_config,
-        "rowCount": len(df),
+        "rowCount": len(rows),
         "excludedUndefinedRows": excluded_undefined,
         "artifactPath": str(csv_path),
         "sha256": checksum,
     }
 
 
-def _make_preprocessor() -> ColumnTransformer:
+def _make_preprocessor() -> Any:
+    from sklearn.compose import ColumnTransformer
+    from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
     return ColumnTransformer(
         transformers=[
             ("num", StandardScaler(), NUMERIC_FEATURES),
@@ -182,6 +193,10 @@ def _make_preprocessor() -> ColumnTransformer:
 
 
 def _candidate_estimators(seed: int) -> dict[str, object]:
+    from sklearn.dummy import DummyRegressor
+    from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+    from sklearn.linear_model import Ridge
+
     return {
         "dummy": DummyRegressor(strategy="median"),
         "linear": Ridge(alpha=1.0),
@@ -198,6 +213,12 @@ def train_and_evaluate_models(
     seed: int = 2026,
 ) -> dict:
     """Group-aware 70/15/15 split, fit on train only, select on val, evaluate once on test."""
+    import joblib
+    import pandas as pd
+    from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+    from sklearn.model_selection import GroupShuffleSplit
+    from sklearn.pipeline import Pipeline
+
     df = pd.read_csv(dataset_path)
     if len(df) < 15 or len(df["config_group_id"].unique()) < 6:
         raise ValueError("Dataset too small for 70/15/15 group-aware splitting.")
@@ -308,6 +329,8 @@ def train_and_evaluate_models(
 
 
 def load_verified_model_bundle(bundle_path: Path, expected_sha256: str) -> dict:
+    import joblib
+
     if not bundle_path.exists():
         raise FileNotFoundError(f"Model artifact missing: {bundle_path}")
     actual_sha = sha256_file(bundle_path)
@@ -317,8 +340,10 @@ def load_verified_model_bundle(bundle_path: Path, expected_sha256: str) -> dict:
 
 
 def predict_from_bundle(bundle: dict, features: dict[str, float | str]) -> dict[str, float]:
+    import pandas as pd
+
     df = pd.DataFrame([features])[NUMERIC_FEATURES + CATEGORICAL_FEATURES]
-    pipelines: dict[str, Pipeline] = bundle["pipelines"]
+    pipelines: dict[str, Any] = bundle["pipelines"]
     return {
         target: max(0.0, float(pipelines[target].predict(df)[0]))
         for target in TARGETS

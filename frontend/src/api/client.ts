@@ -32,13 +32,20 @@ export class ApiClientError extends Error {
 
 let authTokenProvider: (() => Promise<string | null>) | null = null;
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/+$/, "");
+
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
 export function setAuthTokenProvider(provider: (() => Promise<string | null>) | null): void {
   authTokenProvider = provider;
 }
 
 async function request<T>(input: string, init?: RequestInit): Promise<T> {
   const token = authTokenProvider ? await authTokenProvider() : null;
-  const response = await fetch(input, {
+  const response = await fetch(apiUrl(input), {
     ...init,
     headers: {
       "Content-Type": "application/json",

@@ -1,6 +1,9 @@
 import asyncio
+import logging
 import multiprocessing
+import os
 import signal
+import sys
 from uuid import uuid4
 
 from stratum.bottlenecks import detect_bottlenecks
@@ -223,6 +226,101 @@ async def worker_loop(settings: Settings | None = None, poll_interval_s: float =
     finally:
         await lease_mgr.release()
         await db.close()
+
+
+_LOG = logging.getLogger("stratum.worker")
+
+
+class EmbeddedWorkerSupervisor:
+    """Supervise `python -m stratum.worker` inside the API process with bounded backoff."""
+
+    def __init__(
+        self,
+        *,
+        base_delay_s: float = 1.0,
+        max_delay_s: float = 30.0,
+        max_restarts: int = 10,
+    ) -> None:
+        self.base_delay_s = max(0.1, base_delay_s)
+        self.max_delay_s = max(self.base_delay_s, max_delay_s)
+        self.max_restarts = max(0, max_restarts)
+        self._stop_event = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+        self._proc: asyncio.subprocess.Process | None = None
+        self.restart_count = 0
+
+    @property
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.returncode is None
+
+    async def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self._stop_event.clear()
+        self._task = asyncio.create_task(self._run_loop(), name="stratum-embedded-worker")
+
+    async def _run_loop(self) -> None:
+        failures = 0
+        env = dict(os.environ)
+        env.setdefault("OMP_NUM_THREADS", "1")
+        env.setdefault("OPENBLAS_NUM_THREADS", "1")
+        env.setdefault("MKL_NUM_THREADS", "1")
+
+        while not self._stop_event.is_set():
+            self._proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "stratum.worker",
+                env=env,
+            )
+            _LOG.info("Embedded worker started (pid=%s)", self._proc.pid)
+
+            wait_proc = asyncio.create_task(self._proc.wait())
+            wait_stop = asyncio.create_task(self._stop_event.wait())
+            done, pending = await asyncio.wait(
+                {wait_proc, wait_stop}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for t in pending:
+                t.cancel()
+
+            if self._stop_event.is_set():
+                await self._terminate_proc()
+                break
+
+            rc = wait_proc.result()
+            if rc == 0:
+                break
+            failures += 1
+            self.restart_count += 1
+            _LOG.warning("Embedded worker exited unexpectedly (code=%s, failures=%s)", rc, failures)
+            if failures > self.max_restarts:
+                _LOG.error("Embedded worker exceeded max_restarts=%s; stopping supervisor.", self.max_restarts)
+                break
+            delay = min(self.max_delay_s, self.base_delay_s * (2 ** (failures - 1)))
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+            except TimeoutError:
+                pass
+
+    async def _terminate_proc(self) -> None:
+        proc = self._proc
+        if proc is None or proc.returncode is not None:
+            return
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        await self._terminate_proc()
+        if self._task is not None:
+            try:
+                await asyncio.wait_for(self._task, timeout=6.0)
+            except TimeoutError:
+                self._task.cancel()
 
 
 if __name__ == "__main__":

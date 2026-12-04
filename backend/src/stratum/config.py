@@ -11,12 +11,35 @@ _DEFAULT_ARTIFACT_DIR = str(_REPO_ROOT / ".runtime" / "artifacts" / "ml")
 _DEFAULT_ENV_FILE = str(_REPO_ROOT / ".env")
 
 
+_LOOPBACK_MONGO_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def is_remote_mongodb_uri(uri: str) -> bool:
+    """Return True when URI targets Atlas (`mongodb+srv://`) or a non-loopback host."""
+    s = uri.strip()
+    if s.startswith("mongodb+srv://"):
+        return True
+    if not s.startswith("mongodb://"):
+        return True
+    authority = s[len("mongodb://") :].split("/", 1)[0].split("?", 1)[0]
+    host_part = authority.rsplit("@", 1)[-1]
+    hosts = [h.strip() for h in host_part.split(",") if h.strip()]
+    if not hosts:
+        return True
+    for h in hosts:
+        hostname = h.strip("[]").split(":", 1)[0].lower()
+        if hostname not in _LOOPBACK_MONGO_HOSTS:
+            return True
+    return False
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=_DEFAULT_ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     mongodb_uri: str = "mongodb://127.0.0.1:27018"
     mongodb_database: str = "stratum"
     mongodb_timeout_ms: int = 2000
+    mongodb_max_pool_size: int = 20
     artifact_dir: str = _DEFAULT_ARTIFACT_DIR
     allowed_hosts: Annotated[tuple[str, ...], NoDecode] = (
         "127.0.0.1",
@@ -24,6 +47,16 @@ class Settings(BaseSettings):
         "::1",
         "testserver",
     )
+    cors_origins: Annotated[tuple[str, ...], NoDecode] = ()
+
+    # Hosted single-service & memory-bounded deployment controls
+    embedded_worker_enabled: bool = False
+    worker_restart_base_delay_s: float = 1.0
+    worker_restart_max_delay_s: float = 30.0
+    worker_max_restarts: int = 10
+    artifact_storage_backend: Literal["auto", "local", "gridfs"] = "auto"
+    max_artifact_storage_bytes_per_user: int = 25 * 1024 * 1024
+    memory_limit_mb: int = 0
 
     # Authentication & multi-user isolation
     auth_mode: Literal["local_dev", "clerk"] = "local_dev"
@@ -41,7 +74,7 @@ class Settings(BaseSettings):
     clerk_secret_key: str = ""
     clerk_webhook_secret: str = ""
 
-    @field_validator("allowed_hosts", "clerk_authorized_parties", mode="before")
+    @field_validator("allowed_hosts", "cors_origins", "clerk_authorized_parties", mode="before")
     @classmethod
     def _parse_str_tuple(cls, v: Any) -> tuple[str, ...]:
         if v is None or v == "":
@@ -59,6 +92,12 @@ class Settings(BaseSettings):
                     s = s.strip("[]")
             return tuple(part.strip().strip("\"'") for part in s.split(",") if part.strip().strip("\"'"))
         return tuple(v)
+
+    @model_validator(mode="after")
+    def _adjust_remote_mongo_timeout(self) -> "Settings":
+        if is_remote_mongodb_uri(self.mongodb_uri) and self.mongodb_timeout_ms <= 2000:
+            self.mongodb_timeout_ms = 10000
+        return self
 
     @model_validator(mode="after")
     def _derive_clerk_urls_if_placeholder(self) -> "Settings":

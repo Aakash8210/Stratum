@@ -15,7 +15,7 @@ STRATUM is a local-first engineering workbench that lets you visually design mul
 ```mermaid
 flowchart LR
   UI["React 19 + Vite + React Flow + Motion (127.0.0.1:5173)"] -->|"Same-origin /api & /health proxy"| API["FastAPI API (127.0.0.1:8000)"]
-  API -->|"PyMongo AsyncMongoClient"| DB[("Self-Hosted MongoDB 8.0 (127.0.0.1:27018, db: stratum)")]
+  API -->|"PyMongo AsyncMongoClient (TLS/SRV)"| DB[("MongoDB Atlas M0 Free (db: stratum; or local 27018 fallback)")]
   API -->|"Clerk RS256 JWT + Backend API Sync"| Clerk["Clerk Auth (optional local_dev mode)"]
   Worker["Durable Worker (stratum.worker)"] -->|"Singleton Lease + Fencing Token"| DB
   Worker -->|"SimPy Discrete-Event Engine"| Sim["stratum.simulation"]
@@ -24,8 +24,8 @@ flowchart LR
 
 ### Tech Stack
 - **Frontend**: React 19, TypeScript, Vite 8, Tailwind CSS v4, `@xyflow/react` (React Flow), Recharts, `motion` (`LazyMotion` + `domAnimation` with `MotionConfig reducedMotion="user"`), `@clerk/react` v6, Geist & Geist Mono typography.
-- **Backend**: Python 3.12, FastAPI, Pydantic v2, PyMongo (`AsyncMongoClient`), SimPy, NumPy/SciPy, scikit-learn, `PyJWT`, `httpx`.
-- **Database**: Self-hosted MongoDB 8.0 on loopback `127.0.0.1:27018` (`stratum` database, `$jsonSchema` validators, unique/compound indexes, atomic `quota_counters`).
+- **Backend**: Python 3.12, FastAPI, Pydantic v2, PyMongo (`pymongo[srv]` + `AsyncMongoClient` + `certifi`), SimPy, NumPy/SciPy, scikit-learn, `PyJWT`, `httpx`.
+- **Database**: **MongoDB Atlas M0 Free** (`mongodb+srv://`, TLS via `certifi`, `stratum` database, `$jsonSchema` validators on `projects` and `users`, unique/compound indexes, atomic `quota_counters`). Full local MongoDB 8.0 (`mongodb://127.0.0.1:27018`) compatibility is also retained for offline development and isolated testing.
 
 ---
 
@@ -48,7 +48,7 @@ flowchart LR
 - **macOS / Linux** (tested on Apple Silicon macOS)
 - **Python 3.12+** (managed via `uv` in `backend/.venv`)
 - **Node.js 24+** and `npm`
-- **MongoDB Community Server 8.0+** (`mongod`)
+- **MongoDB Atlas M0 Free cluster** (primary) — or **MongoDB Community Server 8.0+** (`mongod`) if running in local fallback mode or running isolated local integration tests
 
 ```bash
 # 1. Backend dependencies (creates backend/.venv from backend/uv.lock)
@@ -81,22 +81,23 @@ STRATUM supports two explicit authentication modes controlled by `AUTH_MODE` in 
    - Never commit `.env` or `frontend/.env.local`, and never expose `CLERK_SECRET_KEY` to the frontend.
 
 ### MongoDB `users` Collection & Multi-User Isolation
-- Self-hosted MongoDB (`127.0.0.1:27018`, database `stratum`) stores user profiles in `stratum.users` (`_id`, unique `clerkUserId`, `name`, `email`, `profileImageUrl`, `status`, `createdAt`, `lastLoginAt`, `updatedAt`) with `$jsonSchema` (`additionalProperties: False`) forbidding passwords, session tokens, or OAuth credentials.
+- MongoDB Atlas (`stratum` database, or local `127.0.0.1:27018`) stores user profiles in `stratum.users` (`_id`, unique `clerkUserId`, `name`, `email`, `profileImageUrl`, `status`, `createdAt`, `lastLoginAt`, `updatedAt`) with `$jsonSchema` (`additionalProperties: False`) forbidding passwords, session tokens, or OAuth credentials.
 - Every project, version, draft, simulation, job, ML dataset/model/prediction, optimization study, comparison, and report is scoped by `ownerId`.
 - Legacy unowned documents can be claimed explicitly via:
   ```bash
   backend/.venv/bin/python scripts/claim_legacy_data.py --owner-id <clerk_user_id>
   ```
+- Non-destructive local-to-Atlas migration is supported via `scripts/migrate_local_to_atlas.py` (dry-run by default; `--execute` for live migration with `.bson` backup).
 
 ---
 
 ## Startup, Health Check & Shutdown
 
 ```bash
-# Start full native stack (MongoDB 27018, FastAPI 8000, stratum.worker, Vite 5173)
+# Start full native stack (FastAPI 8000, stratum.worker, Vite 5173; skips local mongod when Atlas URI is configured)
 ./start.sh
 
-# Non-destructive health check (TCP + /health/live + /health/ready)
+# Non-destructive health check (/health/live + /health/ready + local services)
 ./scripts/health-check.sh
 
 # Gracefully stop all STRATUM-managed processes while preserving DB data & artifacts
@@ -105,8 +106,8 @@ STRATUM supports two explicit authentication modes controlled by `AUTH_MODE` in 
 
 - **App UI**: `http://127.0.0.1:5173`
 - **API Docs**: `http://127.0.0.1:8000/docs`
-- **MongoDB Compass (Native)**: `mongodb://127.0.0.1:27018` → database `stratum`
-- **Docker Compose (Isolated)**: `compose.yaml` uses isolated `mongodb_data` / `ml_artifacts` volumes and Compass port `127.0.0.1:27019` (`docker compose up -d` / `docker compose down`).
+- **MongoDB**: **MongoDB Atlas M0 (`stratum`)** when `MONGODB_URI=mongodb+srv://...` is set in `.env` (`start.sh` prints `Remote/Atlas configured (URI redacted)` and skips local `mongod`); or local `mongodb://127.0.0.1:27018` in local mode.
+- **Docker Compose (Isolated Local)**: `compose.yaml` uses isolated `mongodb_data` / `ml_artifacts` volumes and Compass port `127.0.0.1:27019` (`docker compose up -d` / `docker compose down`).
 
 ---
 
@@ -157,6 +158,7 @@ npm run typecheck && npm run build && npm test
 ## Documentation Index
 
 - [examples/README.md](examples/README.md) — Step-by-step new user walkthrough with [demo-checkout-architecture.json](examples/demo-checkout-architecture.json)
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Render Free + Vercel Hobby + MongoDB Atlas M0 + Clerk Free deployment guide
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System boundaries, MongoDB collections, auth & `users` directory
 - [docs/DESIGN.md](docs/DESIGN.md) — Obsidian Engineering 2.0 design tokens, motion system, and signature workspaces
 - [docs/RULES.md](docs/RULES.md) — Scientific, cost, authentication, and security hardening rules

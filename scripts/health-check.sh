@@ -14,11 +14,23 @@ check_tcp() {
   fi
 }
 
+if [[ -f "$ROOT/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT/.env"
+  set +a
+fi
+MONGODB_URI="${MONGODB_URI:-mongodb://127.0.0.1:27018}"
+
 [[ -x backend/.venv/bin/python ]] || { echo "[FAIL] backend/.venv missing" >&2; exit 1; }
 [[ -d frontend/node_modules ]] || { echo "[FAIL] frontend/node_modules missing" >&2; exit 1; }
 printf '[OK] Local Python & Node environments present\n'
 
-check_tcp 127.0.0.1 27018 "MongoDB"
+if [[ "$MONGODB_URI" == mongodb://127.0.0.1* || "$MONGODB_URI" == mongodb://localhost* || "$MONGODB_URI" == "mongodb://[::1]"* ]]; then
+  check_tcp 127.0.0.1 27018 "MongoDB"
+else
+  printf '[OK] Remote/Atlas MongoDB configured (skipping local 27018 TCP check)\n'
+fi
 check_tcp 127.0.0.1 8000 "FastAPI"
 check_tcp 127.0.0.1 5173 "Vite UI"
 

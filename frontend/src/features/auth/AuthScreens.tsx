@@ -11,7 +11,7 @@ import {
 } from "@clerk/react";
 import { dark } from "@clerk/themes";
 import { AnimatePresence, m } from "motion/react";
-import { setAuthTokenProvider } from "../../api/client";
+import { apiUrl, setAuthTokenProvider } from "../../api/client";
 import { WorkspaceSkeleton } from "../../components/ObsidianSkeleton";
 import { STRATUM_TRANSITIONS } from "../../styles/motion";
 import { LandingPage } from "../landing/LandingPage";
@@ -169,7 +169,7 @@ export function StratumAuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (BUILD_CLERK_KEY) return;
     let active = true;
-    fetch("/api/v1/auth/config")
+    fetch(apiUrl("/api/v1/auth/config"))
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((cfg: { authMode?: "local_dev" | "clerk"; clerkPublishableKey?: string }) => {
         if (!active) return;
@@ -189,8 +189,18 @@ export function StratumAuthProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {
         if (!active) return;
+        const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(window.location.hostname);
         runtimeClerkActive = false;
-        setAuthState({ ready: true, mode: "local_dev", key: "", error: null });
+        if (!isLoopback) {
+          setAuthState({
+            ready: true,
+            mode: "clerk",
+            key: "",
+            error: "Unable to reach STRATUM API to load authentication configuration.",
+          });
+        } else {
+          setAuthState({ ready: true, mode: "local_dev", key: "", error: null });
+        }
       });
     return () => {
       active = false;

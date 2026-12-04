@@ -23,3 +23,11 @@ STRATUM is a local-first cloud infrastructure design, discrete-event simulation,
 - Dedicated `users` collection (`_id` internal UUID, unique `clerkUserId`, `name`, `email`, `profileImageUrl`, `status`, `createdAt`, `lastLoginAt`, `updatedAt`) enforced via `$jsonSchema` (`additionalProperties: False`) and unique index on `clerkUserId`.
 - Synchronized atomically on authenticated access (`get_current_user` → `sync_authenticated_user`) and via Svix HMAC-SHA256 verified Clerk webhooks (`POST /api/v1/webhooks/clerk` for `user.created`, `user.updated`, `user.deleted`).
 - Existing `ownerId` mappings on projects and nested resources remain unchanged; `sync_existing_owners_to_users` backfills existing owners on startup without duplicates.
+
+## MongoDB Atlas M0 & Hosted Free-Tier Compatibility
+- **Dual URI Support**: `stratum.config.Settings` and `stratum.db.build_mongo_client_kwargs` support both local `mongodb://` (`127.0.0.1:27018`, `2000ms` timeout) and Atlas `mongodb+srv://` (`pymongo[srv]`/`dnspython`, `certifi` TLS CA bundle, `10000ms` default timeout, `maxPoolSize=20`, `retryWrites=True`).
+- **Script Isolation**: `start.sh` and `scripts/health-check.sh` skip local `mongod` startup/TCP checks when `MONGODB_URI` targets Atlas/remote hosts, and never print URI credentials. `scripts/migrate_local_to_atlas.py` provides a dry-run-by-default, non-destructive BSON backup + idempotent migration path.
+- **Render Free & Deployment Blockers**:
+  1. **Background Worker**: Render Free does not provide an always-on free Background Worker for `python -m stratum.worker`; queued SimPy simulation jobs require either a hosted worker process or an explicit hosted execution strategy before live deployment.
+  2. **Ephemeral Filesystem**: Render Free containers wipe local disk on restart/redeploy, so `.runtime/artifacts/ml` (`.csv` datasets and `.joblib` models) is not durable across deploys without external object storage.
+  3. **Memory / Timeout Bounds**: Render Free provides `512 MB` RAM and spins down after 15 minutes of inactivity; large ML training/dataset jobs or multi-seed optimization sweeps can approach memory/HTTP timeout limits.
