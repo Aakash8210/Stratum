@@ -45,3 +45,5 @@ API prefix /api/v1. Project: {id: string UUID, name: string 1..120 trimmed, desc
 
 - [x] P17-LANDING: User-approved first phase of visual audit: accessible motion foundations and Load / Failure / Recovery landing story. Verified typecheck/build, 11 frontend tests and desktop/mobile browser review.
 - [ ] P17-WORKSPACE: Authenticated workspace visual/motion improvements remain separate follow-up scope.
+
+- Render clean-build repair (2026-12-05): removed stale local infrasim==0.1.0 from requirements.lock.txt; application is installed separately from source. All remaining pinned dependencies successfully resolved/downloaded for CPython 3.12 Linux x86_64. Live redeployment and authenticated worker acceptance remain pending.
