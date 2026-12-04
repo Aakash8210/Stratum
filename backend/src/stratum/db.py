@@ -59,6 +59,7 @@ def build_mongo_client_kwargs(settings: Settings) -> dict[str, Any]:
     }
     lower_uri = settings.mongodb_uri.lower()
     if lower_uri.startswith("mongodb+srv://") or "tls=true" in lower_uri or "ssl=true" in lower_uri:
+        kwargs["tls"] = True
         kwargs["tlsCAFile"] = certifi.where()
     return kwargs
 

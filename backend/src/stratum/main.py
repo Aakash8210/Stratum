@@ -1,3 +1,4 @@
+import ipaddress
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
@@ -63,11 +64,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_headers=["Authorization", "Content-Type"],
         )
 
+    def _is_ip_literal(host: str) -> bool:
+        try:
+            ipaddress.ip_address(host.strip("[]"))
+            return True
+        except ValueError:
+            return False
+
     @app.middleware("http")
     async def enforce_allowed_hosts(request: Request, call_next):
+        is_health_probe = request.method in ("GET", "HEAD") and request.url.path in (
+            "/health/live",
+            "/health/ready",
+        )
         host_header = request.headers.get("host", "")
         hostname = (urlparse(f"//{host_header}").hostname or "").lower()
-        if hostname not in resolved_settings.allowed_hosts:
+        host_ok = hostname in resolved_settings.allowed_hosts or (
+            is_health_probe and _is_ip_literal(hostname)
+        )
+        if not host_ok:
             return error_response(400, "invalid_host", "Host header is not allowed.")
         origin_header = request.headers.get("origin")
         if origin_header:

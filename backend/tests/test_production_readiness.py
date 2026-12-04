@@ -3,12 +3,13 @@ import os
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import certifi
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from stratum.auth import safe_user_artifact_root
 from stratum.config import Settings
-from stratum.db import DatabaseManager
+from stratum.db import DatabaseManager, build_mongo_client_kwargs
 from stratum.errors import AppError
 from stratum.job_queue import recover_stale_jobs
 from stratum.main import create_app
@@ -174,16 +175,68 @@ async def test_cors_allowed_hosts_and_fail_closed_clerk() -> None:
         assert ok.headers.get("access-control-allow-origin") == "https://stratum.vercel.app"
 
         bad_origin = await ac.get(
-            "/health/live",
+            "/api/v1/projects",
             headers={"Host": "stratum-api.onrender.com", "Origin": "https://evil.example.com"},
         )
         assert bad_origin.status_code == 403
 
-        bad_host = await ac.get("/health/live", headers={"Host": "evil.example.com"})
+        bad_host = await ac.get("/api/v1/projects", headers={"Host": "evil.example.com"})
         assert bad_host.status_code == 400
+
+        # Render internal health-check probe Host (pod IP) is allowed ONLY on /health/live & /health/ready
+        health_live = await ac.get("/health/live", headers={"Host": "10.200.1.5:10000"})
+        assert health_live.status_code == 200
+        api_with_probe_ip = await ac.get("/api/v1/projects", headers={"Host": "10.200.1.5:10000"})
+        assert api_with_probe_ip.status_code == 400
 
         unauth = await ac.get("/api/v1/projects", headers={"Host": "stratum-api.onrender.com"})
         assert unauth.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_render_external_hostname_tls_and_truthful_503_readiness(monkeypatch) -> None:
+    monkeypatch.setenv("RENDER_EXTERNAL_HOSTNAME", "stratum-m2pp.onrender.com")
+    s = Settings(
+        _env_file=None,
+        mongodb_uri="mongodb+srv://user:pass@cluster0.abcde.mongodb.net/stratum",
+    )
+    assert "stratum-m2pp.onrender.com" in s.allowed_hosts
+    kwargs = build_mongo_client_kwargs(s)
+    assert kwargs["tls"] is True
+    assert kwargs["tlsCAFile"] == certifi.where()
+
+    # Unreachable MongoDB -> /health/ready must return 503, never fake 200
+    bad_db_settings = Settings(
+        _env_file=None,
+        mongodb_uri="mongodb://127.0.0.1:29999",
+        mongodb_timeout_ms=300,
+    )
+    app = create_app(bad_db_settings)
+    app.state.db = DatabaseManager(bad_db_settings)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8000") as ac:
+            r = await ac.get("/health/ready", headers={"Host": "10.200.1.5:10000"})
+            assert r.status_code == 503
+    finally:
+        await app.state.db.close()
+
+    # Stopped / failed embedded worker with live MongoDB -> /health/ready must return 503
+    mongo_uri = os.environ.get("STRATUM_TEST_MONGODB_URI")
+    if mongo_uri:
+        wrk_settings = _test_settings(f"stratum_prod_rdy_{uuid4().hex[:8]}", embedded_worker_enabled=True)
+        wapp = create_app(wrk_settings)
+        wdb = DatabaseManager(wrk_settings)
+        await wdb.startup()
+        wapp.state.db = wdb
+        wapp.state.worker_supervisor = EmbeddedWorkerSupervisor()
+        try:
+            async with AsyncClient(transport=ASGITransport(app=wapp), base_url="http://127.0.0.1:8000") as ac:
+                r_w = await ac.get("/health/ready", headers={"Host": "10.200.1.5:10000"})
+                assert r_w.status_code == 503
+                assert r_w.json()["error"]["code"] == "worker_unavailable"
+        finally:
+            await wdb.client.drop_database(wrk_settings.mongodb_database)
+            await wdb.close()
 
 
 @pytest.mark.asyncio

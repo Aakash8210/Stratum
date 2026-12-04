@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -97,6 +98,13 @@ class Settings(BaseSettings):
     def _adjust_remote_mongo_timeout(self) -> "Settings":
         if is_remote_mongodb_uri(self.mongodb_uri) and self.mongodb_timeout_ms <= 2000:
             self.mongodb_timeout_ms = 10000
+        return self
+
+    @model_validator(mode="after")
+    def _include_render_external_hostname(self) -> "Settings":
+        render_host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip().lower()
+        if render_host and render_host not in {h.lower() for h in self.allowed_hosts}:
+            self.allowed_hosts = (*self.allowed_hosts, render_host)
         return self
 
     @model_validator(mode="after")

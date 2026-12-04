@@ -6,6 +6,8 @@ import signal
 import sys
 from uuid import uuid4
 
+from pymongo.errors import PyMongoError
+
 from stratum.bottlenecks import detect_bottlenecks
 from stratum.config import Settings
 from stratum.cost import PricingCatalogSpec, default_pricing_catalog, estimate_architecture_cost
@@ -202,7 +204,6 @@ async def run_worker_once(
 
 async def worker_loop(settings: Settings | None = None, poll_interval_s: float = 1.0) -> None:
     db = DatabaseManager(settings or Settings())
-    await db.ensure_initialized()
     worker_id = f"worker-{uuid4().hex[:8]}"
     lease_mgr = WorkerLeaseManager(db, worker_id)
     stop_event = asyncio.Event()
@@ -211,20 +212,40 @@ async def worker_loop(settings: Settings | None = None, poll_interval_s: float =
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop_event.set)
 
+    db_failures = 0
     try:
         while not stop_event.is_set():
-            token = await lease_mgr.acquire()
-            if token is not None:
-                job = await claim_next_job(db, worker_id, token)
-                if job is not None:
-                    await execute_claimed_job(db, lease_mgr, job)
-                    continue
+            try:
+                await db.ensure_initialized()
+                token = await lease_mgr.acquire()
+                db_failures = 0
+                if token is not None:
+                    job = await claim_next_job(db, worker_id, token)
+                    if job is not None:
+                        await execute_claimed_job(db, lease_mgr, job)
+                        continue
+            except PyMongoError as exc:
+                db_failures += 1
+                delay = min(30.0, 1.0 * (2 ** min(db_failures - 1, 5)))
+                _LOG.warning(
+                    "Worker MongoDB transient failure (%s); retrying in %.1fs",
+                    type(exc).__name__,
+                    delay,
+                )
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=delay)
+                except TimeoutError:
+                    pass
+                continue
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=poll_interval_s)
             except TimeoutError:
                 pass
     finally:
-        await lease_mgr.release()
+        try:
+            await lease_mgr.release()
+        except PyMongoError:
+            pass
         await db.close()
 
 
@@ -248,6 +269,7 @@ class EmbeddedWorkerSupervisor:
         self._task: asyncio.Task[None] | None = None
         self._proc: asyncio.subprocess.Process | None = None
         self.restart_count = 0
+        self.permanently_failed = False
 
     @property
     def is_running(self) -> bool:
@@ -294,6 +316,7 @@ class EmbeddedWorkerSupervisor:
             self.restart_count += 1
             _LOG.warning("Embedded worker exited unexpectedly (code=%s, failures=%s)", rc, failures)
             if failures > self.max_restarts:
+                self.permanently_failed = True
                 _LOG.error("Embedded worker exceeded max_restarts=%s; stopping supervisor.", self.max_restarts)
                 break
             delay = min(self.max_delay_s, self.base_delay_s * (2 ** (failures - 1)))

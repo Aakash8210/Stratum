@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     rootDir: backend
-    buildCommand: pip install .
+    buildCommand: pip install --no-cache-dir -r requirements.lock.txt && pip install --no-cache-dir --no-deps .
     startCommand: uvicorn stratum.main:app --host 0.0.0.0 --port $PORT --workers 1
     healthCheckPath: /health/ready
     envVars:
@@ -28,6 +28,8 @@ services:
         value: "1"
       - key: MKL_NUM_THREADS
         value: "1"
+      - key: ALLOWED_HOSTS
+        value: stratum-m2pp.onrender.com,localhost,127.0.0.1
       - key: MONGODB_URI
         sync: false
       - key: CLERK_PUBLISHABLE_KEY
@@ -35,8 +37,6 @@ services:
       - key: CLERK_SECRET_KEY
         sync: false
       - key: CLERK_AUTHORIZED_PARTIES
-        sync: false
-      - key: ALLOWED_HOSTS
         sync: false
       - key: CORS_ORIGINS
         sync: false

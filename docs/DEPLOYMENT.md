@@ -14,7 +14,7 @@
 2. Note: Clerk Free supports production instances (`pk_live_` / `sk_live_`) and custom domains. If using a dev instance (`pk_test_`), restrict access to authorized test users and configure **Authorized Parties** (`CLERK_AUTHORIZED_PARTIES`).
 
 ## 3. Render Free (Backend Web Service)
-1. Connect your GitHub repository and select **`render.yaml`** (or configure manually with `Root Directory: backend`, `Build Command: pip install .`, `Start Command: uvicorn stratum.main:app --host 0.0.0.0 --port $PORT --workers 1`, `Health Check Path: /health/ready`).
+1. Connect your GitHub repository and select **`render.yaml`** (or configure manually with `Root Directory: backend`, `Build Command: pip install --no-cache-dir -r requirements.lock.txt && pip install --no-cache-dir --no-deps .`, `Start Command: uvicorn stratum.main:app --host 0.0.0.0 --port $PORT --workers 1`, `Health Check Path: /health/ready`).
 2. Set the secret/domain environment variables in Render Dashboard:
    - `MONGODB_URI=mongodb+srv://<user>:<url_encoded_password>@<cluster>.mongodb.net/?appName=Stratum`
    - `MONGODB_DATABASE=stratum`

@@ -38,6 +38,16 @@ async def health_live() -> dict[str, str]:
 async def health_ready(request: Request) -> dict[str, str]:
     db = get_db(request)
     await db.ping()
+    settings = getattr(request.app.state, "settings", None)
+    supervisor = getattr(request.app.state, "worker_supervisor", None)
+    if settings is not None and settings.embedded_worker_enabled:
+        if supervisor is None or supervisor.permanently_failed or not supervisor.is_running:
+            raise AppError(503, "worker_unavailable", "Embedded simulation worker is unavailable.")
+        return {
+            "status": "ready",
+            "database": "connected",
+            "worker": "running",
+        }
     return {"status": "ready", "database": "connected"}
 
 
