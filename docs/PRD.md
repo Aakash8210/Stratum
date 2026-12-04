@@ -1,12 +1,13 @@
-# InfraSim product requirements
+# STRATUM product requirements
 
 Status: approved product/design baseline; documentation and Phase 1 foundation plus the initial Phase 2 simulation slice are authorized for implementation. Remaining MVP capabilities are requirements, not claims of completion. Last updated: 2026-12-02 (Asia/Kolkata).
 
 ## Identity and vision
 
-**InfraSim — Design. Simulate. Optimize. Before you deploy.**
+**STRATUM — An Intelligent Cloud Infrastructure Simulation and Optimization Platform.**  
+*Design. Simulate. Optimize. Before you deploy.*
 
-InfraSim is an interactive cloud infrastructure design, simulation, performance engineering and optimization workspace. It enables reproducible, explainable experiments without provisioning real cloud resources. The first release must demonstrate the complete design-to-report workflow, including ML and optimization. The scientific core is the discrete-event engine; ML never substitutes for simulation evidence.
+STRATUM is an interactive cloud infrastructure design, simulation, performance engineering and optimization workspace. It enables reproducible, explainable experiments without provisioning real cloud resources. The first release must demonstrate the complete design-to-report workflow, including ML and optimization. The scientific core is the discrete-event engine; ML never substitutes for simulation evidence.
 
 ## Original problem statement
 
@@ -16,7 +17,7 @@ Evaluating the performance and reliability of cloud architectures before deploym
 
 There is a need for an accessible and intelligent platform that enables users to design, simulate and evaluate cloud infrastructure under varying workload conditions without deploying actual cloud resources.
 
-The proposed system, InfraSim, aims to address this problem by providing an interactive web-based platform for visual cloud architecture design, discrete-event simulation, performance analysis, failure modeling and infrastructure cost estimation. By integrating machine learning and optimization algorithms, the system aims to identify potential bottlenecks, predict performance under modeled conditions and recommend architectural improvements based on user-defined performance, reliability and budget constraints.
+The proposed system, STRATUM, aims to address this problem by providing an interactive web-based platform for visual cloud architecture design, discrete-event simulation, performance analysis, failure modeling and infrastructure cost estimation. By integrating machine learning and optimization algorithms, the system aims to identify potential bottlenecks, predict performance under modeled conditions and recommend architectural improvements based on user-defined performance, reliability and budget constraints.
 
 The platform aims to reduce infrastructure experimentation costs, support informed architectural decision-making and enable developers to evaluate cloud infrastructure designs within a controlled virtual environment.
 
@@ -128,3 +129,7 @@ The initial capacity/runtime envelopes in ARCHITECTURE are safety proposals awai
 ## Open questions and change control
 
 No product decision blocks the authorized foundation/slice. Remaining implementation measurements: benchmark-derived limits, final pricing reference values/provenance, pilot-derived ML error tolerances and dataset coverage. These must be resolved before their respective release gates. Material changes require explicit user approval; ordinary implementation choices may be recorded in TASKS/MEMORY without re-running brainstorming.
+
+## Phase 14 Multi-User & Authentication Requirements
+- Free-tier Clerk authentication (`@clerk/clerk-react` + FastAPI RS256 JWKS verification) with email, Google, and GitHub sign-in support when configured.
+- Strict per-user `ownerId` isolation, personal workspace quota dashboard, rate/storage/job limits, explicit legacy ownership assignment (`scripts/claim_legacy_data.py`), and loopback-only `local_dev` offline mode.

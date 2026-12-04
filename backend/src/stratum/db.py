@@ -1,0 +1,142 @@
+from pymongo import ASCENDING, DESCENDING, AsyncMongoClient
+from pymongo.asynchronous.collection import AsyncCollection
+from pymongo.errors import CollectionInvalid, PyMongoError
+
+from stratum.config import Settings
+
+PROJECTS_SCHEMA = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": ["_id", "name", "description", "createdAt", "updatedAt"],
+        "additionalProperties": False,
+        "properties": {
+            "_id": {"bsonType": "string", "minLength": 36, "maxLength": 36},
+            "ownerId": {"bsonType": "string", "minLength": 1, "maxLength": 128},
+            "name": {"bsonType": "string", "minLength": 1, "maxLength": 120},
+            "description": {"bsonType": "string", "maxLength": 2000},
+            "createdAt": {"bsonType": "string"},
+            "updatedAt": {"bsonType": "string"},
+        },
+    }
+}
+
+USERS_SCHEMA = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": ["_id", "clerkUserId", "status", "createdAt", "lastLoginAt"],
+        "additionalProperties": False,
+        "properties": {
+            "_id": {"bsonType": "string", "minLength": 36, "maxLength": 36},
+            "clerkUserId": {"bsonType": "string", "minLength": 1, "maxLength": 128},
+            "name": {"bsonType": ["string", "null"], "maxLength": 200},
+            "email": {"bsonType": ["string", "null"], "maxLength": 320},
+            "profileImageUrl": {"bsonType": ["string", "null"], "maxLength": 2048},
+            "status": {"enum": ["active", "suspended", "deleted"]},
+            "createdAt": {"bsonType": "string"},
+            "lastLoginAt": {"bsonType": "string"},
+            "updatedAt": {"bsonType": "string"},
+        },
+    }
+}
+
+
+class DatabaseManager:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.client: AsyncMongoClient = AsyncMongoClient(
+            settings.mongodb_uri,
+            serverSelectionTimeoutMS=settings.mongodb_timeout_ms,
+            connectTimeoutMS=settings.mongodb_timeout_ms,
+            socketTimeoutMS=settings.mongodb_timeout_ms,
+        )
+        self.db = self.client[settings.mongodb_database]
+        self.projects: AsyncCollection = self.db["projects"]
+        self.architecture_versions: AsyncCollection = self.db["architecture_versions"]
+        self.architecture_drafts: AsyncCollection = self.db["architecture_drafts"]
+        self.scenario_versions: AsyncCollection = self.db["scenario_versions"]
+        self.experiments: AsyncCollection = self.db["experiments"]
+        self.simulation_results: AsyncCollection = self.db["simulation_results"]
+        self.jobs: AsyncCollection = self.db["jobs"]
+        self.job_attempts: AsyncCollection = self.db["job_attempts"]
+        self.worker_leases: AsyncCollection = self.db["worker_leases"]
+        self.pricing_catalogs: AsyncCollection = self.db["pricing_catalogs"]
+        self.ml_datasets: AsyncCollection = self.db["ml_datasets"]
+        self.ml_models: AsyncCollection = self.db["ml_models"]
+        self.ml_predictions: AsyncCollection = self.db["ml_predictions"]
+        self.optimization_studies: AsyncCollection = self.db["optimization_studies"]
+        self.comparisons: AsyncCollection = self.db["comparisons"]
+        self.reports: AsyncCollection = self.db["reports"]
+        self.quota_counters: AsyncCollection = self.db["quota_counters"]
+        self.users: AsyncCollection = self.db["users"]
+        self._initialized = False
+
+    async def ensure_initialized(self) -> None:
+        if self._initialized:
+            return
+        try:
+            await self.db.create_collection("projects", validator=PROJECTS_SCHEMA)
+        except CollectionInvalid:
+            await self.db.command({"collMod": "projects", "validator": PROJECTS_SCHEMA})
+        try:
+            await self.db.create_collection("users", validator=USERS_SCHEMA)
+        except CollectionInvalid:
+            await self.db.command({"collMod": "users", "validator": USERS_SCHEMA})
+        await self.users.create_index([("clerkUserId", ASCENDING)], unique=True)
+        await self.users.create_index([("email", ASCENDING)], sparse=True)
+        await self.users.create_index([("status", ASCENDING)])
+        await self.projects.create_index([("createdAt", DESCENDING), ("_id", DESCENDING)])
+        await self.architecture_versions.create_index(
+            [("projectId", ASCENDING), ("version", DESCENDING)], unique=True
+        )
+        await self.architecture_drafts.create_index(
+            [("projectId", ASCENDING), ("ownerId", ASCENDING)], unique=True
+        )
+        await self.scenario_versions.create_index(
+            [("projectId", ASCENDING), ("scenarioId", ASCENDING), ("version", DESCENDING)],
+            unique=True,
+        )
+        await self.scenario_versions.create_index(
+            [("projectId", ASCENDING), ("createdAt", DESCENDING)]
+        )
+        await self.experiments.create_index([("projectId", ASCENDING), ("createdAt", DESCENDING)])
+        await self.experiments.create_index([("jobId", ASCENDING)], unique=True, sparse=True)
+        await self.simulation_results.create_index([("experimentId", ASCENDING)], unique=True)
+        await self.jobs.create_index([("status", ASCENDING), ("priority", DESCENDING), ("createdAt", ASCENDING)])
+        await self.jobs.create_index(
+            [("idempotencyKey", ASCENDING)], unique=True, sparse=True
+        )
+        await self.jobs.create_index([("status", ASCENDING), ("leaseExpiresAt", ASCENDING)])
+        await self.job_attempts.create_index([("jobId", ASCENDING), ("attemptNumber", DESCENDING)])
+        await self.pricing_catalogs.create_index(
+            [("catalogId", ASCENDING), ("version", DESCENDING)], unique=True
+        )
+        await self.ml_datasets.create_index([("createdAt", DESCENDING)])
+        await self.ml_models.create_index([("createdAt", DESCENDING)])
+        await self.ml_predictions.create_index([("createdAt", DESCENDING)])
+        await self.projects.create_index([("ownerId", ASCENDING), ("updatedAt", DESCENDING)])
+        await self.optimization_studies.create_index([("projectId", ASCENDING), ("createdAt", DESCENDING)])
+        await self.comparisons.create_index([("ownerId", ASCENDING), ("projectId", ASCENDING), ("createdAt", DESCENDING)])
+        await self.reports.create_index([("ownerId", ASCENDING), ("projectId", ASCENDING), ("createdAt", DESCENDING)])
+        await self.ml_datasets.create_index([("ownerId", ASCENDING), ("createdAt", DESCENDING)])
+        await self.ml_models.create_index([("ownerId", ASCENDING), ("createdAt", DESCENDING)])
+        await self.ml_predictions.create_index([("ownerId", ASCENDING), ("projectId", ASCENDING), ("createdAt", DESCENDING)])
+        await self.jobs.create_index([("ownerId", ASCENDING), ("status", ASCENDING)])
+        self._initialized = True
+
+    async def startup(self) -> None:
+        try:
+            await self.ensure_initialized()
+            from stratum.users import backfill_clerk_users, sync_existing_owners_to_users
+
+            await sync_existing_owners_to_users(self)
+            if self.settings.clerk_secret_key:
+                await backfill_clerk_users(self, self.settings.clerk_secret_key)
+        except PyMongoError:
+            pass
+
+    async def ping(self) -> None:
+        await self.client.admin.command("ping")
+        await self.ensure_initialized()
+
+    async def close(self) -> None:
+        await self.client.close()

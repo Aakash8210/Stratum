@@ -11,10 +11,10 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 async def mongo():
-    uri = os.getenv("INFRASIM_TEST_MONGODB_URI")
+    uri = os.getenv("STRATUM_TEST_MONGODB_URI")
     if not uri:
-        pytest.skip("Set INFRASIM_TEST_MONGODB_URI to a test MongoDB server.")
-    database = f"infrasim_test_{uuid4().hex}"
+        pytest.skip("Set STRATUM_TEST_MONGODB_URI to a test MongoDB server.")
+    database = f"stratum_test_{uuid4().hex}"
     async with AsyncMongoClient(uri, serverSelectionTimeoutMS=2_000) as client:
         await client.admin.command("ping")
         try:

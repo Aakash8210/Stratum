@@ -73,3 +73,33 @@
   border: 1px solid var(--border-structural) !important;
   border-radius: 6px !important;
 }
+
+.cl-socialButtonsProviderIcon__github {
+  filter: invert(1) brightness(1.4) !important;
+}
+
+/* Native modal and panel transitions: no animation dependency or canvas remount. */
+.workspace-command-dialog {
+  position: fixed; inset: 0; margin: 0; width: 100%; max-width: none;
+  height: 100%; max-height: none; padding: min(12vh, 96px) 16px 24px;
+  background: transparent; color: var(--text-primary); border: 0;
+  align-items: flex-start; justify-content: center; overflow-y: auto;
+  opacity: 0; transition: opacity 160ms ease, display 160ms allow-discrete, overlay 160ms allow-discrete;
+}
+.workspace-command-dialog[open] { display: flex; opacity: 1; }
+.workspace-command-dialog::backdrop { background: rgb(0 0 0 / .7); }
+.workspace-command-dialog > div { max-height: calc(100dvh - 120px); display: flex; flex-direction: column; transform: translateY(0); transition: transform 180ms cubic-bezier(.22,1,.36,1); }
+.workspace-command-dialog [role=listbox] { min-height: 0; }
+.workspace-command-dialog [role=option] { cursor: pointer; }
+.workspace-command-dialog [role=option][aria-selected=true] { box-shadow: inset 2px 0 var(--accent-mint); }
+.workspace-inspector { display: flex; width: 288px; min-width: 0; flex-shrink: 0; opacity: 1; transform: translateX(0); transition: opacity 180ms ease, transform 180ms cubic-bezier(.22,1,.36,1), display 180ms allow-discrete; }
+.workspace-inspector[hidden] { display: none; opacity: 0; transform: translateX(12px); }
+.workspace-inspector > aside { height: 100%; }
+@starting-style {
+  .workspace-command-dialog[open] { opacity: 0; }
+  .workspace-command-dialog[open] > div { transform: translateY(8px); }
+  .workspace-inspector:not([hidden]) { opacity: 0; transform: translateX(12px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-command-dialog, .workspace-command-dialog > div, .workspace-inspector { transition: none; transform: none; }
+}

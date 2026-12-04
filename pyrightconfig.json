@@ -1,0 +1,22 @@
+{
+  "venvPath": "backend",
+  "venv": ".venv",
+  "extraPaths": [
+    "backend/src",
+    "backend/tests"
+  ],
+  "include": [
+    "backend/src",
+    "backend/tests",
+    "scripts"
+  ],
+  "exclude": [
+    "**/node_modules",
+    "**/.venv",
+    "**/.runtime",
+    "**/.tools",
+    "frontend"
+  ],
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "basic"
+}

@@ -1,6 +1,6 @@
 import pytest
 
-from infrasim.simulation import (
+from stratum.simulation import (
     AppServerConfig,
     DatabaseConfig,
     EdgeSpec,

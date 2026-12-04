@@ -8,17 +8,18 @@ PROJECTS = "/api/v1/projects"
 
 
 def settings_for(uri: str, database: str):
-    from infrasim.config import Settings
+    from stratum.config import Settings
 
     return Settings(
         mongodb_uri=uri,
         mongodb_database=database,
         mongodb_timeout_ms=250,
+        auth_mode="local_dev",
     )
 
 
 def app_for(settings):
-    from infrasim.main import create_app
+    from stratum.main import create_app
 
     return create_app(settings)
 
@@ -38,7 +39,7 @@ def assert_error(response, status: int, code: str):
 
 @pytest.fixture
 async def offline_client(unused_tcp_port):
-    settings = settings_for(f"mongodb://127.0.0.1:{unused_tcp_port}", "infrasim_test")
+    settings = settings_for(f"mongodb://127.0.0.1:{unused_tcp_port}", "stratum_test")
     app = app_for(settings)
     async with app.router.lifespan_context(app), http_client(app) as client:
         yield client

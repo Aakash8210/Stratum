@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Command, FolderKanban, Network } from "lucide-react";
+import { Command, Cpu, FolderKanban, Network } from "lucide-react";
+import { m } from "motion/react";
 import { api } from "../api/client";
+import { AccountBadge } from "../features/auth/AuthScreens";
+import { STRATUM_TRANSITIONS } from "../styles/motion";
 import { CommandContext } from "./CommandContext";
 import { CommandPalette, type CommandAction } from "./CommandPalette";
 
-function InfraSimMark() {
+function StratumMark() {
   return (
     <svg
       width="24"
@@ -16,10 +19,21 @@ function InfraSimMark() {
       className="shrink-0"
     >
       <rect x="1.5" y="1.5" width="21" height="21" rx="4" fill="#141923" stroke="#2A3240" />
-      <circle cx="7.5" cy="12" r="2" fill="#66E3C4" />
-      <circle cx="16.5" cy="7.5" r="2" fill="#818CF8" />
-      <circle cx="16.5" cy="16.5" r="2" fill="#F1F5F9" />
-      <path d="M9.5 11.2L14.5 8.3M9.5 12.8L14.5 15.7" stroke="#8B95A7" strokeWidth="1.4" />
+      <path d="M5.5 8.5L12 5.2L18.5 8.5L12 11.8L5.5 8.5Z" fill="#66E3C4" />
+      <path
+        d="M5.5 12.2L12 15.5L18.5 12.2"
+        stroke="#818CF8"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M5.5 15.8L12 19.1L18.5 15.8"
+        stroke="#8B95A7"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
@@ -79,6 +93,20 @@ export function Layout() {
         shortcut: "G A",
         onSelect: () => navigate("/architecture"),
       },
+      {
+        id: "nav-ml",
+        label: "Go to ML Predictions",
+        group: "Navigation",
+        shortcut: "G M",
+        onSelect: () => navigate("/ml"),
+      },
+      {
+        id: "nav-overview",
+        label: "Go to Platform Overview",
+        group: "Navigation",
+        shortcut: "G O",
+        onSelect: () => navigate("/overview"),
+      },
       ...pageActions,
     ],
     [navigate, pageActions]
@@ -87,38 +115,61 @@ export function Layout() {
   const isCanvasRoute =
     location.pathname === "/architecture" || location.pathname.endsWith("/designer");
 
-  const navLinkClass = ({ isActive }: { isActive: boolean }) =>
-    `inline-flex items-center gap-2 rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#66E3C4] ${
-      isActive
-        ? "bg-[#1B2230] text-[#F1F5F9] border border-[#2A3240]"
-        : "text-[#8B95A7] hover:bg-[#141923] hover:text-[#F1F5F9] border border-transparent"
-    }`;
-
   return (
     <CommandContext.Provider value={{ registerActions, openPalette }}>
       <div className="min-h-screen bg-[#090B10] text-[#F1F5F9] flex flex-col">
-        <header className="h-12 shrink-0 border-b border-[#2A3240] bg-[#090B10]">
-          <div className="flex h-full items-center justify-between px-4">
-            <div className="flex items-center gap-4">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded focus:bg-[#66E3C4] focus:px-3 focus:py-1.5 focus:text-xs focus:font-semibold focus:text-[#090B10]"
+        >
+          Skip to content
+        </a>
+        <header className="min-h-12 shrink-0 border-b border-[#2A3240] bg-[#090B10]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:h-12 sm:flex-nowrap sm:px-4 sm:py-0">
+            <div className="flex items-center gap-2 sm:gap-4 min-w-0">
               <NavLink
                 to="/"
-                className="flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#66E3C4] rounded"
+                className="flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#66E3C4] rounded shrink-0"
               >
-                <InfraSimMark />
-                <span className="text-sm font-semibold tracking-tight text-[#F1F5F9]">
-                  InfraSim
+                <StratumMark />
+                <span className="hidden sm:inline text-sm font-semibold tracking-wide text-[#F1F5F9]">
+                  STRATUM
                 </span>
               </NavLink>
-              <div className="h-4 w-px bg-[#2A3240]" aria-hidden="true" />
-              <nav aria-label="Primary navigation" className="flex items-center gap-1">
-                <NavLink to="/" end className={navLinkClass}>
-                  <FolderKanban className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                  Projects
-                </NavLink>
-                <NavLink to="/architecture" className={navLinkClass}>
-                  <Network className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                  Designer
-                </NavLink>
+              <div className="hidden sm:block h-4 w-px bg-[#2A3240]" aria-hidden="true" />
+              <nav aria-label="Primary navigation" className="flex items-center gap-0.5 sm:gap-1">
+                {[
+                  { to: "/", end: true, label: "Projects", shortLabel: "Projects", Icon: FolderKanban },
+                  { to: "/architecture", end: false, label: "Designer", shortLabel: "Designer", Icon: Network },
+                  { to: "/ml", end: false, label: "ML Predictions", shortLabel: "ML", Icon: Cpu },
+                ].map(({ to, end, label, shortLabel, Icon }) => (
+                  <NavLink
+                    key={to}
+                    to={to}
+                    end={end}
+                    className={({ isActive }) =>
+                      `relative inline-flex items-center gap-1.5 rounded px-2 sm:px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#66E3C4] ${
+                        isActive ? "text-[#F1F5F9]" : "text-[#8B95A7] hover:text-[#F1F5F9]"
+                      }`
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        {isActive && (
+                          <m.span
+                            layoutId="stratum-nav-pill"
+                            transition={STRATUM_TRANSITIONS.spring}
+                            className="absolute inset-0 rounded border border-[#2A3240] bg-[#1B2230]"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <Icon className="relative z-10 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                        <span className="relative z-10 hidden sm:inline">{label}</span>
+                        <span className="relative z-10 sm:hidden">{shortLabel}</span>
+                      </>
+                    )}
+                  </NavLink>
+                ))}
               </nav>
             </div>
 
@@ -137,7 +188,7 @@ export function Layout() {
               </button>
 
               <div
-                className="flex items-center gap-2 rounded border border-[#2A3240] bg-[#141923] px-2.5 py-1 text-[11px] font-mono tabular-nums"
+                className="flex items-center gap-1.5 sm:gap-2 rounded border border-[#2A3240] bg-[#141923] px-2 sm:px-2.5 py-1 text-[11px] font-mono tabular-nums"
                 aria-label="Backend database status"
               >
                 <span
@@ -150,20 +201,36 @@ export function Layout() {
                   }`}
                   aria-hidden="true"
                 />
-                <span className="text-[#8B95A7]">
+                <span className="hidden sm:inline text-[#8B95A7]">
                   {dbStatus === "connected"
                     ? "MongoDB Ready"
                     : dbStatus === "unavailable"
                     ? "DB Offline"
                     : "Connecting"}
                 </span>
+                <span className="sm:hidden text-[#8B95A7]">
+                  {dbStatus === "connected" ? "DB" : dbStatus === "unavailable" ? "Off" : "..."}
+                </span>
               </div>
+              <AccountBadge />
             </div>
           </div>
         </header>
 
-        <main className={isCanvasRoute ? "flex-1 flex flex-col min-h-0" : "mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6"}>
-          <Outlet />
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className={isCanvasRoute ? "flex-1 flex flex-col min-h-0 outline-none" : "mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 outline-none"}
+        >
+          <m.div
+            key={location.pathname}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={STRATUM_TRANSITIONS.page}
+            className={isCanvasRoute ? "flex-1 flex flex-col min-h-0" : undefined}
+          >
+            <Outlet />
+          </m.div>
         </main>
 
         <CommandPalette

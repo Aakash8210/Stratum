@@ -291,9 +291,10 @@ export function makeFullCloudTemplate(): { nodes: InfraNode[]; edges: InfraEdge[
       { id: "e-1", source: "src-1", target: "lb-1", data: { kind: "sync" } },
       { id: "e-2", source: "lb-1", target: "app-1", data: { kind: "sync" } },
       { id: "e-3", source: "app-1", target: "cache-1", data: { kind: "sync" } },
-      { id: "e-4", source: "app-1", target: "db-1", data: { kind: "sync" } },
+      { id: "e-4", source: "cache-1", target: "db-1", data: { kind: "sync" } },
       { id: "e-5", source: "app-1", target: "mq-1", data: { kind: "async" } },
       { id: "e-6", source: "mq-1", target: "wrk-1", data: { kind: "async" } },
+      { id: "e-7", source: "wrk-1", target: "db-1", data: { kind: "sync" } },
     ],
   };
 }

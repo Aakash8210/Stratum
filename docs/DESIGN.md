@@ -1,7 +1,7 @@
-# InfraSim Design Specification — Obsidian Engineering
+# STRATUM Design Specification — Obsidian Engineering
 
 ## 1. Visual Identity & Design Tokens
-InfraSim uses an original dark-first visual identity named **Obsidian Engineering**: near-black obsidian backgrounds, layered graphite surfaces, restrained electric mint (`#66E3C4`) and secondary indigo (`#818CF8`) accents, crisp neutral typography, and thin structural borders.
+STRATUM uses an original dark-first visual identity named **Obsidian Engineering**: near-black obsidian backgrounds, layered graphite surfaces, restrained electric mint (`#66E3C4`) and secondary indigo (`#818CF8`) accents, crisp neutral typography, and thin structural borders.
 
 | Token | Hex | Role |
 |---|---|---|
@@ -28,7 +28,7 @@ InfraSim uses an original dark-first visual identity named **Obsidian Engineerin
 - Phase 5 components (`load_balancer`, `cache`, `message_queue`, `background_worker`) display an explicit `Designable · Sim Phase 5` compatibility indicator rather than pretending to execute.
 
 ## 4. Application Shell & Command Palette
-- Custom geometric SVG logomark (`InfraSimMark`) + compact top bar with `Projects` and `Designer` routes and live MongoDB readiness indicator.
+- Custom layered geometric SVG logomark (`StratumMark`) + compact top bar with `Projects` and `Designer` routes and live MongoDB readiness indicator.
 - Global `Cmd+K` / `Ctrl+K` Command Palette (`CommandPalette.tsx`) with keyboard navigation (`ArrowUp`, `ArrowDown`, `Enter`, `Escape`) exposing real navigation, component insertion, canvas fit, save, and simulation actions.
 
 ## 5. Architecture Designer (`@xyflow/react`)
@@ -42,3 +42,12 @@ InfraSim uses an original dark-first visual identity named **Obsidian Engineerin
 - Fast CSS color/border transitions; full `prefers-reduced-motion: reduce` support.
 - Visible `#66E3C4` focus rings, semantic `<aside>` / `<nav>` / `role="dialog"` / `role="alert"` landmarks, and click-to-add alternatives to drag-and-drop.
 - Target desktop resolutions: `1440x900`, `1280x800`, and `1920x1080`. Browser visual verification requires Chrome remote debugging (`DevToolsActivePort`) or Playwright.
+
+## 7. Signature Engineering Experiences (Phase 15.1 & Obsidian Engineering 2.0)
+- **Interactive Sandbox (`LandingPage.tsx`)**: Seeded SimPy topology explorer with trace-driven SVG request motion, node utilization micro-bars, Infrastructure X-Ray toggles (`Util`, `Queue`, `Latency`, `Bottlenecks`), Chaos scenario switching (`AnimatePresence` insights), `whileInView` specification matrix, and a 2-column Obsidian specification matrix without decorative card clutter.
+- **Global Motion System (`styles/motion.ts`, `main.tsx`, `App.tsx`)**: `motion` (`LazyMotion` + `domAnimation`, MIT, React 19) wrapped in `<MotionConfig reducedMotion="user">`, route-level `React.lazy` code splitting + `WorkspaceSkeleton` fallback, `layoutId` shared-element nav pills (`Layout.tsx`), and `AnimatePresence` + `layoutId` active-row `CommandPalette`.
+- **Immersive Architecture Designer (`InfraNode.tsx`, `ArchitectureDesignerPage.tsx`)**: Node enter scale (`0.96 -> 1`), handle hover scale, top status hairline, and fluid `AnimatePresence` validation drawer transitions preserving React Flow drag accuracy, undo/redo, and autosave.
+- **Simulation Mission Control (`PlaybackHeatmapCanvas.tsx`, `ProjectWorkspacePage.tsx`, `CostBottleneckPanel.tsx`)**: Aggregated `req/bucket` edge flow animation, `layoutId` X-Ray & Engineering Insights pills, clickable Chaos Playback jump controls, and Chaos Control Center presets.
+
+## Approved landing refinement (2026-12-04)
+Outcome-led Obsidian landing with Load / Failure / Recovery snapshot navigation, exact existing metrics, responsive fit-to-width topology and mobile node list. Recovery explicitly denotes a separate healthy configuration, not a simulated recovery replay. Native CSS/SVG only, no added dependencies. Keyboard-operable SVG nodes, pressed-state controls, visible focus and polite inspection feedback. Decorative SVG flow is gated by OS reduced motion, viewport intersection, document visibility and manual pause. Snapshot/illustrative-flow and hypothetical cost labeling remain explicit. Protected workspace redesign is outside this first pass.

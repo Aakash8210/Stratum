@@ -1,5 +1,7 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { Cog, Database, Layers, Radio, Server, Split, Zap } from "lucide-react";
+import { m } from "motion/react";
+import { STRATUM_TRANSITIONS } from "../../styles/motion";
 import { COMPONENT_CATALOG, type ComponentType, type InfraNode } from "./catalog";
 
 const ICONS: Record<ComponentType, typeof Radio> = {
@@ -36,17 +38,25 @@ export function InfraNodeCard({ data, selected }: NodeProps<InfraNode>) {
   const isExecutable = meta?.executableNow ?? false;
 
   return (
-    <div
-      className={`min-w-[196px] rounded-md border bg-[#141923] transition-colors ${
+    <m.div
+      initial={{ opacity: 0, scale: 0.96 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={STRATUM_TRANSITIONS.micro}
+      className={`min-w-[200px] rounded-md border bg-[#141923] transition-colors ${
         selected
-          ? "border-[#66E3C4]"
+          ? "border-[#66E3C4] ring-1 ring-[#66E3C4]/35"
           : "border-[#2A3240] hover:border-[#3D485C]"
       }`}
     >
+      <div
+        className={`h-0.5 w-full rounded-t-[5px] transition-colors ${
+          selected ? "bg-[#66E3C4]" : isExecutable ? "bg-[#66E3C4]/30" : "bg-[#818CF8]/30"
+        }`}
+      />
       <Handle
         type="target"
         position={Position.Left}
-        className="!h-2.5 !w-2.5 !rounded-full !border !border-[#090B10] !bg-[#8B95A7]"
+        className="!h-2.5 !w-2.5 !rounded-full !border !border-[#090B10] !bg-[#8B95A7] transition-transform hover:!scale-125"
       />
       <div className="flex items-center justify-between border-b border-[#2A3240] px-3 py-2">
         <div className="flex items-center gap-2">
@@ -75,8 +85,8 @@ export function InfraNodeCard({ data, selected }: NodeProps<InfraNode>) {
       <Handle
         type="source"
         position={Position.Right}
-        className="!h-2.5 !w-2.5 !rounded-full !border !border-[#090B10] !bg-[#66E3C4]"
+        className="!h-2.5 !w-2.5 !rounded-full !border !border-[#090B10] !bg-[#66E3C4] transition-transform hover:!scale-125"
       />
-    </div>
+    </m.div>
   );
 }

@@ -1,8 +1,15 @@
-name: infrasim
+# Docker Compose stack for STRATUM (explicitly separated from native mode).
+# Native mode uses 127.0.0.1:27018 and .runtime/mongodb;
+# Docker mode uses isolated volume `mongodb_data` and Compass port 127.0.0.1:27019.
+# Safe shutdown: `docker compose down` (never use `-v` unless intentionally wiping volumes).
+
+name: stratum
 services:
   mongodb:
     image: mongo:8.0
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DOCKER_MONGODB_PORT:-27019}:27017"
     volumes:
       - mongodb_data:/data/db
     healthcheck:
@@ -10,15 +17,25 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
-    networks: [internal]
+    networks:
+      - stratum_net
+
   backend:
     build: ./backend
     restart: unless-stopped
     environment:
       MONGODB_URI: mongodb://mongodb:27017
-      MONGODB_DATABASE: ${MONGODB_DATABASE:-infrasim}
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-stratum}
+      MONGODB_TIMEOUT_MS: ${MONGODB_TIMEOUT_MS:-2000}
+      ARTIFACT_DIR: /app/.runtime/artifacts/ml
+      AUTH_MODE: ${AUTH_MODE:-local_dev}
+      CLERK_PUBLISHABLE_KEY: ${CLERK_PUBLISHABLE_KEY:-}
+      CLERK_ISSUER: ${CLERK_ISSUER:-}
+      CLERK_JWKS_URL: ${CLERK_JWKS_URL:-}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - ml_artifacts:/app/.runtime/artifacts/ml
     depends_on:
       mongodb:
         condition: service_healthy
@@ -27,12 +44,32 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-    networks: [internal]
+    networks:
+      - stratum_net
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "stratum.worker"]
+    environment:
+      MONGODB_URI: mongodb://mongodb:27017
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-stratum}
+      MONGODB_TIMEOUT_MS: ${MONGODB_TIMEOUT_MS:-2000}
+      ARTIFACT_DIR: /app/.runtime/artifacts/ml
+      AUTH_MODE: ${AUTH_MODE:-local_dev}
+    volumes:
+      - ml_artifacts:/app/.runtime/artifacts/ml
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - stratum_net
+
   frontend:
     build: ./frontend
     restart: unless-stopped
     ports:
-      - "127.0.0.1:5173:80"
+      - "127.0.0.1:${WEB_PORT:-5173}:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -41,9 +78,13 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-    networks: [internal]
+    networks:
+      - stratum_net
+
 networks:
-  internal:
-    internal: true
+  stratum_net:
+    driver: bridge
+
 volumes:
   mongodb_data:
+  ml_artifacts:

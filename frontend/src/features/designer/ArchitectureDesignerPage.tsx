@@ -27,7 +27,9 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { AnimatePresence, m } from "motion/react";
 import { api, ApiClientError } from "../../api/client";
+import { STRATUM_TRANSITIONS } from "../../styles/motion";
 import type { ArchitectureVersion, Project } from "../../api/types";
 import { useCommandActions } from "../../components/CommandContext";
 import {
@@ -85,10 +87,16 @@ function DesignerInner() {
   const [runningSim, setRunningSim] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [draftRevision, setDraftRevision] = useState<number | null>(null);
+  const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "conflict" | "recovered">("idle");
+  const [draftConflict, setDraftConflict] = useState(false);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const inspectorToggleRef = useRef<HTMLButtonElement>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true
+  );
   const [libraryQuery, setLibraryQuery] = useState("");
   const [validationOpen, setValidationOpen] = useState(true);
 
@@ -142,18 +150,111 @@ function DesignerInner() {
 
   useEffect(() => {
     if (!projectId) return;
-    Promise.all([api.getProject(projectId), api.listArchitectures(projectId)])
-      .then(([p, archList]) => {
+    Promise.all([
+      api.getProject(projectId),
+      api.listArchitectures(projectId),
+      api.getDraft(projectId).catch(() => ({ draft: null })),
+    ])
+      .then(([p, archList, draftResp]) => {
         setProject(p);
         setVersions(archList.items);
-        if (archList.items.length > 0) {
-          loadVersionIntoCanvas(archList.items[0]);
+        if (draftResp.draft && draftResp.draft.nodes.length > 0) {
+          const d = draftResp.draft;
+          const loadedNodes: InfraNode[] = d.nodes.map((raw, idx) => {
+            const n = raw as Record<string, unknown>;
+            const id = String(n.id ?? `node-${idx}`);
+            const type = (n.type as ComponentType) ?? "app_server";
+            const pos = d.positions?.[id] ?? { x: 80 + idx * 260, y: 180 };
+            const { id: _id, type: _type, label, ...rest } = n;
+            const catalogMeta = COMPONENT_CATALOG.find((c) => c.type === type);
+            return {
+              id,
+              type: "infra",
+              position: { x: pos.x ?? 80 + idx * 260, y: pos.y ?? 180 },
+              data: {
+                componentType: type,
+                label: typeof label === "string" ? label : catalogMeta?.label ?? type,
+                config: rest,
+              },
+            };
+          });
+          const loadedEdges: InfraEdge[] = d.edges.map((raw) => {
+            const e = raw as Record<string, unknown>;
+            return styleEdge({
+              id: String(e.id),
+              source: String(e.source),
+              target: String(e.target),
+              data: { kind: e.kind === "async" ? "async" : "sync" },
+            });
+          });
+          setNodes(loadedNodes);
+          setEdges(loadedEdges);
+          setActiveVersionId(d.baseVersionId ?? archList.items[0]?.id ?? "");
+          setDraftRevision(d.revision);
+          setDraftStatus("recovered");
+          setStatusMsg(`Draft rev ${d.revision} recovered`);
+          setDirty(false);
+          setTimeout(() => fitView({ padding: 0.2 }), 50);
+        } else {
+          setDraftRevision(0);
+          if (archList.items.length > 0) {
+            loadVersionIntoCanvas(archList.items[0]);
+          }
         }
       })
       .catch((err) => {
         setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to load project.");
       });
-  }, [projectId, loadVersionIntoCanvas]);
+  }, [fitView, projectId, loadVersionIntoCanvas, setEdges, setNodes]);
+
+  useEffect(() => {
+    if (!projectId || !dirty || draftConflict || draftRevision === null) return;
+    setDraftStatus("saving");
+    const timer = window.setTimeout(async () => {
+      try {
+        const positions: Record<string, { x: number; y: number }> = {};
+        const apiNodes = nodes.map((n) => {
+          positions[n.id] = { x: n.position.x, y: n.position.y };
+          const base: Record<string, unknown> = {
+            id: n.id,
+            type: n.data.componentType,
+            ...n.data.config,
+          };
+          if (
+            n.data.componentType !== "traffic_source" &&
+            n.data.componentType !== "app_server" &&
+            n.data.componentType !== "database"
+          ) {
+            base.label = n.data.label;
+          }
+          return base;
+        });
+        const apiEdges = edges.map((e) => ({
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          kind: e.data?.kind ?? "sync",
+        }));
+        const res = await api.saveDraft(projectId, {
+          name: `${project?.name ?? "Architecture"} Draft`,
+          nodes: apiNodes,
+          edges: apiEdges,
+          positions,
+          baseVersionId: activeVersionId || null,
+          expectedRevision: draftRevision,
+        });
+        setDraftRevision(res.draft.revision);
+        setDraftStatus("saved");
+      } catch (err) {
+        if (err instanceof ApiClientError && err.code === "draft_conflict") {
+          setDraftConflict(true);
+          setDraftStatus("conflict");
+          setErrorMsg("Draft conflict: modified in another session. Reload to sync.");
+        }
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [activeVersionId, dirty, draftConflict, draftRevision, edges, nodes, project?.name, projectId]);
 
   const validation = useMemo(() => validateDesignerGraph(nodes, edges), [nodes, edges]);
 
@@ -271,6 +372,10 @@ function DesignerInner() {
       setVersions((prev) => [saved, ...prev]);
       setActiveVersionId(saved.id);
       setDirty(false);
+      setDraftConflict(false);
+      setDraftRevision(0);
+      setDraftStatus("idle");
+      api.deleteDraft(projectId).catch(() => {});
       setStatusMsg(`Saved version v${saved.version}`);
     } catch (err) {
       setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to save architecture.");
@@ -339,7 +444,7 @@ function DesignerInner() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "infrasim-architecture.json";
+    a.download = "stratum-architecture.json";
     a.click();
     URL.revokeObjectURL(url);
   }, [edges, nodes]);
@@ -386,7 +491,7 @@ function DesignerInner() {
       },
       {
         id: "designer-run",
-        label: "Run Vertical-Slice Simulation",
+        label: "Run Simulation",
         group: "Simulation",
         onSelect: () => {
           void handleRunSimulation();
@@ -413,7 +518,7 @@ function DesignerInner() {
   const onDrop = useCallback(
     (e: DragEvent) => {
       e.preventDefault();
-      const type = e.dataTransfer.getData("application/infrasim-node") as ComponentType;
+      const type = e.dataTransfer.getData("application/stratum-node") as ComponentType;
       if (!type) return;
       const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
       addComponent(type, pos);
@@ -463,12 +568,31 @@ function DesignerInner() {
           {statusMsg && (
             <span className="font-mono text-[11px] text-[#34D399]">{statusMsg}</span>
           )}
+          {projectId && draftStatus !== "idle" && (
+            <span
+              className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
+                draftStatus === "conflict"
+                  ? "border-[#F87171]/60 bg-[#F87171]/10 text-[#F87171]"
+                  : draftStatus === "saving"
+                  ? "border-[#818CF8]/50 bg-[#818CF8]/10 text-[#818CF8]"
+                  : "border-[#2A3240] bg-[#090B10] text-[#66E3C4]"
+              }`}
+            >
+              {draftStatus === "saving"
+                ? "Saving draft..."
+                : draftStatus === "saved"
+                ? `Draft saved (rev ${draftRevision ?? 1})`
+                : draftStatus === "recovered"
+                ? `Draft recovered (rev ${draftRevision ?? 1})`
+                : "Draft conflict"}
+            </span>
+          )}
           {errorMsg && (
             <span className="font-mono text-[11px] text-[#F87171]">{errorMsg}</span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 max-w-full">
           <select
             aria-label="Load template"
             defaultValue=""
@@ -479,7 +603,7 @@ function DesignerInner() {
                 e.target.value === "full" ? makeFullCloudTemplate() : makeVerticalSliceTemplate();
               setNodes(tpl.nodes);
               setEdges(tpl.edges.map(styleEdge));
-              setTimeout(() => fitView({ padding: 0.2 }), 50);
+              setTimeout(() => fitView({ padding: 0.25 }), 50);
               e.target.value = "";
             }}
             className="rounded border border-[#2A3240] bg-[#090B10] px-2 py-1 text-xs text-[#8B95A7] hover:text-[#F1F5F9]"
@@ -563,6 +687,9 @@ function DesignerInner() {
           <button
             type="button"
             onClick={() => setInspectorOpen((o) => !o)}
+            ref={inspectorToggleRef}
+            aria-expanded={inspectorOpen}
+            aria-controls="designer-inspector"
             aria-label="Toggle inspector"
             className="rounded border border-[#2A3240] bg-[#090B10] p-1.5 text-[#8B95A7] hover:text-[#F1F5F9]"
           >
@@ -601,7 +728,7 @@ function DesignerInner() {
                 key={item.type}
                 type="button"
                 draggable
-                onDragStart={(e) => e.dataTransfer.setData("application/infrasim-node", item.type)}
+                onDragStart={(e) => e.dataTransfer.setData("application/stratum-node", item.type)}
                 onClick={() => addComponent(item.type)}
                 className="w-full rounded border border-transparent bg-[#090B10]/60 p-2.5 text-left hover:border-[#2A3240] hover:bg-[#1B2230] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#66E3C4]"
               >
@@ -671,7 +798,7 @@ function DesignerInner() {
         </div>
 
         {/* Right Inspector */}
-        {inspectorOpen && (
+        <div id="designer-inspector" className="workspace-inspector max-md:fixed max-md:inset-y-12 max-md:right-0 max-md:z-30 max-md:shadow-2xl" hidden={!inspectorOpen} inert={!inspectorOpen}>
           <InspectorPanel
             selectedNode={selectedNode}
             selectedEdge={selectedEdge}
@@ -717,9 +844,9 @@ function DesignerInner() {
               setEdges((eds) => eds.filter((e) => e.id !== id));
               setSelectedEdgeId(null);
             }}
-            onClose={() => setInspectorOpen(false)}
+            onClose={() => { setInspectorOpen(false); inspectorToggleRef.current?.focus(); }}
           />
-        )}
+        </div>
       </div>
 
       {/* Bottom Validation Bar */}
@@ -745,32 +872,40 @@ function DesignerInner() {
             {nodes.length} nodes · {edges.length} edges
           </span>
         </div>
-        {validationOpen && validation.issues.length > 0 && (
-          <ul className="mt-2 space-y-1 max-h-24 overflow-y-auto">
-            {validation.issues.map((issue, idx) => (
-              <li key={idx} className="text-xs flex items-center gap-2">
-                <span
-                  className={`font-mono text-[10px] uppercase ${
-                    issue.severity === "error" ? "text-[#F87171]" : "text-[#FBBF24]"
-                  }`}
-                >
-                  {issue.severity}
-                </span>
-                {issue.nodeId ? (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedNodeId(issue.nodeId!)}
-                    className="text-left text-[#8B95A7] hover:text-[#F1F5F9] underline"
+        <AnimatePresence>
+          {validationOpen && validation.issues.length > 0 && (
+            <m.ul
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={STRATUM_TRANSITIONS.micro}
+              className="mt-2 space-y-1 max-h-24 overflow-y-auto"
+            >
+              {validation.issues.map((issue, idx) => (
+                <li key={idx} className="text-xs flex items-center gap-2">
+                  <span
+                    className={`font-mono text-[10px] uppercase ${
+                      issue.severity === "error" ? "text-[#F87171]" : "text-[#FBBF24]"
+                    }`}
                   >
-                    {issue.message}
-                  </button>
-                ) : (
-                  <span className="text-[#8B95A7]">{issue.message}</span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
+                    {issue.severity}
+                  </span>
+                  {issue.nodeId ? (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedNodeId(issue.nodeId!)}
+                      className="text-left text-[#8B95A7] hover:text-[#F1F5F9] underline"
+                    >
+                      {issue.message}
+                    </button>
+                  ) : (
+                    <span className="text-[#8B95A7]">{issue.message}</span>
+                  )}
+                </li>
+              ))}
+            </m.ul>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );

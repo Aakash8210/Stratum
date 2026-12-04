@@ -1,6 +1,6 @@
 import pytest
 
-from infrasim.simulation import (
+from stratum.simulation import (
     AppServerConfig,
     BackgroundWorkerConfig,
     CacheConfig,
@@ -26,7 +26,10 @@ def assert_conserved(result):
     am = result.async_metrics
     assert (
         am.submission_attempts
-        == am.accepted_jobs + am.rejected_submissions + am.cancelled_before_commit
+        == am.accepted_jobs
+        + am.rejected_submissions
+        + am.cancelled_before_commit
+        + am.pending_submissions
     )
     assert (
         am.accepted_jobs

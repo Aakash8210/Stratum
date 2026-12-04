@@ -7,15 +7,15 @@ import pytest
 from pymongo import AsyncMongoClient
 from test_api import PROJECTS, app_for, http_client, settings_for
 
-from infrasim.db import DatabaseManager
-from infrasim.job_queue import (
+from stratum.db import DatabaseManager
+from stratum.job_queue import (
     WorkerLeaseManager,
     claim_next_job,
     publish_job_success,
     recover_stale_jobs,
     utc_now,
 )
-from infrasim.worker import run_worker_once
+from stratum.worker import run_worker_once
 
 pytestmark = pytest.mark.integration
 
@@ -44,10 +44,10 @@ VALID_EDGES = [
 
 @pytest.fixture
 async def mongo_settings():
-    uri = os.getenv("INFRASIM_TEST_MONGODB_URI")
+    uri = os.getenv("STRATUM_TEST_MONGODB_URI")
     if not uri:
-        pytest.skip("Set INFRASIM_TEST_MONGODB_URI to a test MongoDB server.")
-    database = f"infrasim_p3_test_{uuid4().hex}"
+        pytest.skip("Set STRATUM_TEST_MONGODB_URI to a test MongoDB server.")
+    database = f"stratum_p3_test_{uuid4().hex}"
     async with AsyncMongoClient(uri, serverSelectionTimeoutMS=2_000) as client:
         await client.admin.command("ping")
         try:
@@ -214,3 +214,44 @@ async def test_singleton_worker_lease_fencing_and_stale_recovery(mongo_settings)
         assert auth_ok is True
     finally:
         await db.close()
+
+
+async def test_queued_experiment_cancellation_and_worker_skip(mongo_settings):
+    app = app_for(mongo_settings)
+    async with app.router.lifespan_context(app), http_client(app) as client:
+        pid = (await client.post(PROJECTS, json={"name": "Cancel Test"})).json()["id"]
+        aid = (
+            await client.post(
+                f"{PROJECTS}/{pid}/architectures",
+                json={"name": "A", "nodes": VALID_NODES, "edges": VALID_EDGES},
+            )
+        ).json()["id"]
+        sid = (
+            await client.post(
+                f"{PROJECTS}/{pid}/scenarios",
+                json={"architectureVersionId": aid, "name": "S", "durationS": 2.0, "seed": 1},
+            )
+        ).json()["id"]
+        sub = (
+            await client.post(
+                f"{PROJECTS}/{pid}/experiments",
+                json={"architectureVersionId": aid, "scenarioVersionId": sid},
+            )
+        ).json()
+        exp_id = sub["experiment"]["id"]
+
+        cancel_res = await client.post(f"{PROJECTS}/{pid}/experiments/{exp_id}/cancel")
+        assert cancel_res.status_code == 200
+        assert cancel_res.json()["status"] == "cancelled"
+
+        detail = (await client.get(f"{PROJECTS}/{pid}/experiments/{exp_id}")).json()
+        assert detail["experiment"]["status"] == "cancelled"
+
+        # Worker should find no runnable job
+        db = DatabaseManager(mongo_settings)
+        await db.ensure_initialized()
+        try:
+            outcome = await run_worker_once(db, worker_id="test-worker-cancel")
+            assert outcome is None
+        finally:
+            await db.close()

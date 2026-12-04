@@ -74,4 +74,22 @@ describe("ProjectsPage", () => {
       expect(screen.getByText("Baseline topology")).toBeInTheDocument();
     });
   });
+
+  it("never shows empty state when project retrieval fails with auth error", async () => {
+    const { ApiClientError } = await import("../src/api/client");
+    vi.mocked(api.listProjects).mockRejectedValue(
+      new ApiClientError(401, "authentication_required", "Authentication required.")
+    );
+
+    render(
+      <MemoryRouter>
+        <ProjectsPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Unable to load projects")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("No projects yet")).not.toBeInTheDocument();
+  });
 });
