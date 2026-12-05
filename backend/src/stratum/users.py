@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from stratum.db import DatabaseManager
 from stratum.errors import AppError
@@ -22,6 +23,25 @@ def _ms_to_iso(ms: Any) -> str | None:
     if isinstance(ms, (int, float)) and ms > 0:
         return datetime.fromtimestamp(ms / 1000.0, tz=UTC).isoformat()
     return None
+
+
+def _parse_iso_dt(val: Any) -> datetime | None:
+    if not isinstance(val, str) or not val.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(val.strip().replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def _max_iso(a: str | None, b: str | None) -> str | None:
+    da, db_dt = _parse_iso_dt(a), _parse_iso_dt(b)
+    if da is None:
+        return b
+    if db_dt is None:
+        return a
+    return a if da >= db_dt else b
 
 
 def _clean_str(val: Any, max_len: int) -> str | None:
@@ -65,6 +85,10 @@ async def sync_authenticated_user(
         "_id": str(uuid4()),
         "clerkUserId": clerk_user_id,
         "status": "active",
+        "sessionStatus": "signed_out",
+        "lastLogoutAt": None,
+        "loginCount": 0,
+        "activeSessionCount": 0,
         "createdAt": created_at_override or now,
     }
     if "lastLoginAt" not in set_fields:
@@ -95,6 +119,165 @@ async def sync_authenticated_user(
     if doc.get("status") != "active":
         raise AppError(403, "account_disabled", "User account is not active.")
     return doc
+
+
+async def record_login_event_if_new(
+    db: DatabaseManager,
+    *,
+    internal_user_id: str,
+    clerk_user_id: str,
+    email: str | None,
+    session_id: str | None,
+    auth_mode: str,
+    login_at: str | None = None,
+) -> tuple[bool, str]:
+    """Record one login_events entry per unique (clerkUserId, sessionId) pair."""
+    ts = login_at or utc_iso_now()
+    cleaned_sid = _clean_str(session_id, 128)
+    if not cleaned_sid:
+        return False, ts
+
+    cleaned_email = _clean_str(email, 320)
+    try:
+        await db.login_events.insert_one(
+            {
+                "_id": str(uuid4()),
+                "userId": internal_user_id,
+                "clerkUserId": clerk_user_id,
+                "email": cleaned_email,
+                "sessionId": cleaned_sid,
+                "authMode": auth_mode,
+                "status": "active",
+                "loginAt": ts,
+                "logoutAt": None,
+                "logoutReason": None,
+                "updatedAt": utc_iso_now(),
+            }
+        )
+        return True, ts
+    except DuplicateKeyError:
+        return False, ts
+
+
+async def reconcile_user_session_state(db: DatabaseManager, clerk_user_id: str) -> dict | None:
+    """Reconcile loginCount, activeSessionCount, sessionStatus, lastLoginAt, and lastLogoutAt."""
+    user_doc = await db.users.find_one({"clerkUserId": clerk_user_id})
+    if user_doc is None:
+        return None
+
+    login_count = await db.login_events.count_documents({"clerkUserId": clerk_user_id})
+    active_count = await db.login_events.count_documents(
+        {"clerkUserId": clerk_user_id, "logoutAt": None}
+    )
+    session_status = "signed_in" if active_count > 0 else "signed_out"
+
+    best_login = user_doc.get("lastLoginAt")
+    async for ev in db.login_events.find({"clerkUserId": clerk_user_id}, {"loginAt": 1}):
+        best_login = _max_iso(best_login, ev.get("loginAt"))
+
+    best_logout = user_doc.get("lastLogoutAt")
+    async for ev in db.login_events.find(
+        {"clerkUserId": clerk_user_id, "logoutAt": {"$ne": None}}, {"logoutAt": 1}
+    ):
+        best_logout = _max_iso(best_logout, ev.get("logoutAt"))
+
+    update_fields: dict[str, Any] = {
+        "loginCount": login_count,
+        "activeSessionCount": active_count,
+        "sessionStatus": session_status,
+        "lastLogoutAt": best_logout,
+        "updatedAt": utc_iso_now(),
+    }
+    if best_login is not None:
+        update_fields["lastLoginAt"] = best_login
+
+    return await db.users.find_one_and_update(
+        {"_id": user_doc["_id"]},
+        {"$set": update_fields},
+        return_document=ReturnDocument.AFTER,
+    )
+
+
+async def record_session_end_event(
+    db: DatabaseManager,
+    *,
+    clerk_user_id: str,
+    session_id: str,
+    event_type: str,
+    logout_at: str | None = None,
+    created_at_hint: str | None = None,
+) -> dict | None:
+    """Record session termination/revocation/expiration, including out-of-order webhooks."""
+    now = utc_iso_now()
+    ts = logout_at or now
+    status_map = {
+        "session.ended": "ended",
+        "session.revoked": "revoked",
+        "session.expired": "expired",
+        "session.removed": "removed",
+    }
+    end_status = status_map.get(event_type, "ended")
+
+    user_doc = await db.users.find_one({"clerkUserId": clerk_user_id})
+    if user_doc is None:
+        user_doc = await sync_authenticated_user(
+            db, clerk_user_id=clerk_user_id, update_last_login=False
+        )
+
+    existing_ev = await db.login_events.find_one(
+        {"clerkUserId": clerk_user_id, "sessionId": session_id}
+    )
+    if existing_ev is None:
+        try:
+            await db.login_events.insert_one(
+                {
+                    "_id": str(uuid4()),
+                    "userId": user_doc["_id"],
+                    "clerkUserId": clerk_user_id,
+                    "email": user_doc.get("email"),
+                    "sessionId": session_id,
+                    "authMode": "clerk",
+                    "status": end_status,
+                    "loginAt": created_at_hint or ts,
+                    "logoutAt": ts,
+                    "logoutReason": event_type,
+                    "updatedAt": now,
+                }
+            )
+        except DuplicateKeyError:
+            existing_ev = await db.login_events.find_one(
+                {"clerkUserId": clerk_user_id, "sessionId": session_id}
+            )
+
+    if existing_ev is not None:
+        effective_logout = _max_iso(existing_ev.get("logoutAt"), ts) or ts
+        set_ev: dict[str, Any] = {"logoutAt": effective_logout, "updatedAt": now}
+        if existing_ev.get("logoutAt") is None:
+            set_ev["status"] = end_status
+            set_ev["logoutReason"] = event_type
+        await db.login_events.update_one({"_id": existing_ev["_id"]}, {"$set": set_ev})
+
+    return await reconcile_user_session_state(db, clerk_user_id)
+
+
+async def backfill_user_session_fields(db: DatabaseManager) -> int:
+    """Backfill session lifecycle fields on existing users without inventing login/logout events."""
+    await db.ensure_initialized()
+    cursor = db.users.find(
+        {
+            "$or": [
+                {"sessionStatus": {"$exists": False}},
+                {"loginCount": {"$exists": False}},
+                {"activeSessionCount": {"$exists": False}},
+                {"lastLogoutAt": {"$exists": False}},
+            ]
+        }
+    )
+    updated = 0
+    async for doc in cursor:
+        await reconcile_user_session_state(db, doc["clerkUserId"])
+        updated += 1
+    return updated
 
 
 async def fetch_clerk_user_profile(
@@ -196,12 +379,57 @@ def _extract_clerk_name(data: dict[str, Any]) -> str | None:
     return _clean_str(data.get("username"), 200)
 
 
+_SESSION_END_EVENTS = frozenset(
+    {"session.ended", "session.revoked", "session.expired", "session.removed"}
+)
+
+
 async def apply_clerk_webhook_event(
     db: DatabaseManager,
     event_type: str,
     data: dict[str, Any],
 ) -> dict | None:
-    """Synchronize safe user metadata from a verified Clerk webhook payload."""
+    """Synchronize safe user metadata and session lifecycle from a verified Clerk webhook payload."""
+    if event_type == "session.created":
+        session_id = _clean_str(data.get("id"), 128)
+        clerk_user_id = _clean_str(data.get("user_id"), 128)
+        if not session_id or not clerk_user_id:
+            raise AppError(400, "invalid_webhook_payload", "Clerk session or user id missing.")
+        login_at = _ms_to_iso(data.get("created_at")) or _ms_to_iso(data.get("last_active_at")) or utc_iso_now()
+        user_doc = await sync_authenticated_user(
+            db, clerk_user_id=clerk_user_id, update_last_login=False
+        )
+        await record_login_event_if_new(
+            db,
+            internal_user_id=user_doc["_id"],
+            clerk_user_id=clerk_user_id,
+            email=user_doc.get("email"),
+            session_id=session_id,
+            auth_mode="clerk",
+            login_at=login_at,
+        )
+        return await reconcile_user_session_state(db, clerk_user_id)
+
+    if event_type in _SESSION_END_EVENTS:
+        session_id = _clean_str(data.get("id"), 128)
+        clerk_user_id = _clean_str(data.get("user_id"), 128)
+        if not session_id or not clerk_user_id:
+            raise AppError(400, "invalid_webhook_payload", "Clerk session or user id missing.")
+        logout_at = (
+            _ms_to_iso(data.get("updated_at"))
+            or _ms_to_iso(data.get("expire_at"))
+            or utc_iso_now()
+        )
+        created_hint = _ms_to_iso(data.get("created_at"))
+        return await record_session_end_event(
+            db,
+            clerk_user_id=clerk_user_id,
+            session_id=session_id,
+            event_type=event_type,
+            logout_at=logout_at,
+            created_at_hint=created_hint,
+        )
+
     clerk_user_id = _clean_str(data.get("id"), 128)
     if not clerk_user_id:
         raise AppError(400, "invalid_webhook_payload", "Clerk user id missing in webhook event.")

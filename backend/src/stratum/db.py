@@ -38,8 +38,33 @@ USERS_SCHEMA = {
             "email": {"bsonType": ["string", "null"], "maxLength": 320},
             "profileImageUrl": {"bsonType": ["string", "null"], "maxLength": 2048},
             "status": {"enum": ["active", "suspended", "deleted"]},
+            "sessionStatus": {"enum": ["signed_in", "signed_out"]},
+            "lastLogoutAt": {"bsonType": ["string", "null"]},
+            "loginCount": {"bsonType": ["int", "long"], "minimum": 0},
+            "activeSessionCount": {"bsonType": ["int", "long"], "minimum": 0},
             "createdAt": {"bsonType": "string"},
             "lastLoginAt": {"bsonType": "string"},
+            "updatedAt": {"bsonType": "string"},
+        },
+    }
+}
+
+LOGIN_EVENTS_SCHEMA = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": ["_id", "userId", "clerkUserId", "sessionId", "loginAt"],
+        "additionalProperties": False,
+        "properties": {
+            "_id": {"bsonType": "string", "minLength": 36, "maxLength": 36},
+            "userId": {"bsonType": "string", "minLength": 36, "maxLength": 36},
+            "clerkUserId": {"bsonType": "string", "minLength": 1, "maxLength": 128},
+            "email": {"bsonType": ["string", "null"], "maxLength": 320},
+            "sessionId": {"bsonType": "string", "minLength": 1, "maxLength": 128},
+            "authMode": {"bsonType": "string", "maxLength": 32},
+            "status": {"enum": ["active", "ended", "revoked", "expired", "removed"]},
+            "loginAt": {"bsonType": "string"},
+            "logoutAt": {"bsonType": ["string", "null"]},
+            "logoutReason": {"bsonType": ["string", "null"], "maxLength": 64},
             "updatedAt": {"bsonType": "string"},
         },
     }
@@ -90,22 +115,47 @@ class DatabaseManager:
         self.reports: AsyncCollection = self.db["reports"]
         self.quota_counters: AsyncCollection = self.db["quota_counters"]
         self.users: AsyncCollection = self.db["users"]
+        self.login_events: AsyncCollection = self.db["login_events"]
         self._initialized = False
 
     async def ensure_initialized(self) -> None:
         if self._initialized:
             return
-        for col_name, schema in (("projects", PROJECTS_SCHEMA), ("users", USERS_SCHEMA)):
+        for col_name, schema in (
+            ("projects", PROJECTS_SCHEMA),
+            ("users", USERS_SCHEMA),
+            ("login_events", LOGIN_EVENTS_SCHEMA),
+        ):
             try:
                 await self.db.create_collection(col_name, validator=schema)
             except CollectionInvalid:
                 try:
-                    await self.db.command({"collMod": col_name, "validator": schema})
+                    info_res = await self.db.command("listCollections", filter={"name": col_name})
+                    batch = info_res.get("cursor", {}).get("firstBatch", [])
+                    existing_props = set(
+                        batch[0]
+                        .get("options", {})
+                        .get("validator", {})
+                        .get("$jsonSchema", {})
+                        .get("properties", {})
+                        .keys()
+                    ) if batch else set()
+                    new_props = set(schema.get("$jsonSchema", {}).get("properties", {}).keys())
+                    if existing_props - new_props:
+                        _LOG.info("Preserving superset validator on %s (skipping downgrade).", col_name)
+                    elif existing_props != new_props:
+                        await self.db.command({"collMod": col_name, "validator": schema})
                 except PyMongoError as exc:
                     _LOG.warning("Skipping collMod validator update on %s: %s", col_name, type(exc).__name__)
         await self.users.create_index([("clerkUserId", ASCENDING)], unique=True)
         await self.users.create_index([("email", ASCENDING)], sparse=True)
         await self.users.create_index([("status", ASCENDING)])
+        await self.login_events.create_index(
+            [("clerkUserId", ASCENDING), ("sessionId", ASCENDING)], unique=True
+        )
+        await self.login_events.create_index([("clerkUserId", ASCENDING), ("loginAt", DESCENDING)])
+        await self.login_events.create_index([("clerkUserId", ASCENDING), ("logoutAt", ASCENDING)])
+        await self.login_events.create_index([("userId", ASCENDING), ("loginAt", DESCENDING)])
         await self.projects.create_index([("createdAt", DESCENDING), ("_id", DESCENDING)])
         await self.architecture_versions.create_index(
             [("projectId", ASCENDING), ("version", DESCENDING)], unique=True
@@ -148,9 +198,14 @@ class DatabaseManager:
     async def startup(self) -> None:
         try:
             await self.ensure_initialized()
-            from stratum.users import backfill_clerk_users, sync_existing_owners_to_users
+            from stratum.users import (
+                backfill_clerk_users,
+                backfill_user_session_fields,
+                sync_existing_owners_to_users,
+            )
 
             await sync_existing_owners_to_users(self)
+            await backfill_user_session_fields(self)
             if self.settings.clerk_secret_key:
                 await backfill_clerk_users(self, self.settings.clerk_secret_key)
         except PyMongoError:

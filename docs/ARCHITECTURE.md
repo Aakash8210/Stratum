@@ -21,6 +21,7 @@ STRATUM is a local-first cloud infrastructure design, discrete-event simulation,
 ## Phase 16 User Directory (`users` Collection — Self-Hosted MongoDB)
 - Retains self-hosted MongoDB 8.0 (`127.0.0.1:27018`, `stratum` database); no Atlas migration.
 - Dedicated `users` collection (`_id` internal UUID, unique `clerkUserId`, `name`, `email`, `profileImageUrl`, `status`, `createdAt`, `lastLoginAt`, `updatedAt`) enforced via `$jsonSchema` (`additionalProperties: False`) and unique index on `clerkUserId`.
+- Dedicated `login_events` collection (`_id`, `userId`, `clerkUserId`, `email`, `sessionId`, `authMode`, `loginAt`) enforced via `$jsonSchema` and a unique compound index on `(clerkUserId, sessionId)` so each genuine Clerk sign-in records exactly one event and updates `users.lastLoginAt`, while page refreshes, token refreshes, API requests, and restarts on the same session are deduplicated.
 - Synchronized atomically on authenticated access (`get_current_user` → `sync_authenticated_user`) and via Svix HMAC-SHA256 verified Clerk webhooks (`POST /api/v1/webhooks/clerk` for `user.created`, `user.updated`, `user.deleted`).
 - Existing `ownerId` mappings on projects and nested resources remain unchanged; `sync_existing_owners_to_users` backfills existing owners on startup without duplicates.
 

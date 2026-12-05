@@ -9,9 +9,10 @@
 2. Network Access: allow Render outbound IPs (or `0.0.0.0/0` if dynamic Render Free egress IPs are used, protected by strong SCRAM credentials + TLS).
 3. Database User: `readWrite` on `stratum` (or `readWriteAnyDatabase`).
 
-## 2. Clerk Production / Staging Domain Setup
+## 2. Clerk Production / Staging Domain & Webhook Setup
 1. In **Clerk Dashboard → Domains / Configure**, add your Vercel production URL (e.g., `https://<your-app>.vercel.app`) and custom domain if used.
-2. Note: Clerk Free supports production instances (`pk_live_` / `sk_live_`) and custom domains. If using a dev instance (`pk_test_`), restrict access to authorized test users and configure **Authorized Parties** (`CLERK_AUTHORIZED_PARTIES`).
+2. In **Clerk Dashboard → Webhooks**, create an endpoint pointing to `https://<your-render-service>.onrender.com/api/v1/webhooks/clerk` subscribing to `user.created`, `user.updated`, `user.deleted`, `session.created`, `session.ended`, `session.revoked`, and `session.removed`, then copy the Signing Secret (`whsec_...`) into Render as `CLERK_WEBHOOK_SECRET`.
+3. Note: Clerk Free supports production instances (`pk_live_` / `sk_live_`) and custom domains. If using a dev instance (`pk_test_`), restrict access to authorized test users and configure **Authorized Parties** (`CLERK_AUTHORIZED_PARTIES`).
 
 ## 3. Render Free (Backend Web Service)
 1. Connect your GitHub repository and select **`render.yaml`** (or configure manually with `Root Directory: backend`, `Build Command: pip install --no-cache-dir -r requirements.lock.txt && pip install --no-cache-dir --no-deps .`, `Start Command: uvicorn stratum.main:app --host 0.0.0.0 --port $PORT --workers 1`, `Health Check Path: /health/ready`).

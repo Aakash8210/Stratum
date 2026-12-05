@@ -133,7 +133,13 @@ async def _sync_user_if_db_ready(request: Request, user: AuthenticatedUser) -> A
         return user
     from pymongo.errors import PyMongoError
 
-    from stratum.users import fetch_clerk_user_profile, sync_authenticated_user
+    from stratum.models import utc_iso_now
+    from stratum.users import (
+        fetch_clerk_user_profile,
+        reconcile_user_session_state,
+        record_login_event_if_new,
+        sync_authenticated_user,
+    )
 
     settings: Settings = getattr(request.app.state, "settings", None) or db.settings
     cache: dict[str, tuple[str | None, float]] | None = getattr(
@@ -199,9 +205,30 @@ async def _sync_user_if_db_ready(request: Request, user: AuthenticatedUser) -> A
             email=email,
             profile_image_url=image_url,
             created_at_override=created_override,
-            last_login_at_override=last_login_override,
+            last_login_at_override=last_login_override if existing is None else None,
             update_last_login=False,
         )
+        if user.session_id:
+            prev_login = doc.get("lastLoginAt") or ""
+            candidate_login = (
+                last_login_override
+                if last_login_override and last_login_override > prev_login
+                else utc_iso_now()
+            )
+            is_new_login, recorded_ts = await record_login_event_if_new(
+                db,
+                internal_user_id=doc["_id"],
+                clerk_user_id=user.user_id,
+                email=doc.get("email"),
+                session_id=user.session_id,
+                auth_mode=user.auth_mode,
+                login_at=candidate_login,
+            )
+            if is_new_login:
+                doc = (
+                    await reconcile_user_session_state(db, user.user_id)
+                    or doc
+                )
         cache[user.user_id] = (user.session_id, now_mono)
     except PyMongoError:
         return user

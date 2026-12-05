@@ -47,8 +47,12 @@ async def get_me(
         "email": user_doc.get("email") if user_doc else user.email,
         "profileImageUrl": user_doc.get("profileImageUrl") if user_doc else user.profile_image_url,
         "status": user_doc.get("status", "active") if user_doc else user.status,
+        "sessionStatus": user_doc.get("sessionStatus", "signed_out") if user_doc else "signed_out",
         "createdAt": user_doc.get("createdAt") if user_doc else None,
         "lastLoginAt": user_doc.get("lastLoginAt") if user_doc else None,
+        "lastLogoutAt": user_doc.get("lastLogoutAt") if user_doc else None,
+        "loginCount": user_doc.get("loginCount", 0) if user_doc else 0,
+        "activeSessionCount": user_doc.get("activeSessionCount", 0) if user_doc else 0,
         "authMode": user.auth_mode,
         "quotas": {
             "projects": {"used": projects_count, "limit": settings.max_projects_per_user},
