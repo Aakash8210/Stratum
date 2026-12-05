@@ -155,10 +155,45 @@ npm run typecheck && npm run build && npm test
 
 ---
 
+## Deployment
+
+- **Live Web App:** https://stratum-eta-two.vercel.app
+- **Backend API:** https://stratum-m2pp.onrender.com
+
+### Architecture (₹0 Free-Tier Stack)
+- **Frontend (Vercel Hobby):** React + Vite SPA deployed from `frontend/` (`frontend/vercel.json` configures SPA rewrites and security headers).
+- **Backend + Worker (Render Free):** FastAPI (`uvicorn stratum.main:app --host 0.0.0.0 --port $PORT --workers 1`) running an in-process supervised worker (`EMBEDDED_WORKER_ENABLED=true`) from `backend/` (`render.yaml`).
+- **Database & Artifacts (MongoDB Atlas M0 Free):** `stratum` database with `$jsonSchema` validators, indexes, and GridFS bucket `ml_artifacts` (`ARTIFACT_STORAGE_BACKEND=gridfs`) over TLS (`certifi`).
+- **Authentication & Sessions (Clerk Free):** RS256 JWT verification (`AUTH_MODE=clerk`), authorized-party checks, and Svix-verified session/user lifecycle webhooks (`/api/v1/webhooks/clerk`).
+
+### GitHub Automatic Deployment Workflow
+- Both **Vercel** (Root Directory: `frontend`) and **Render** (Root Directory: `backend`, `render.yaml`) track the GitHub `main` branch.
+- Every verified push to `main` automatically triggers a frontend build on Vercel and a lockfile-pinned backend build (`pip install --no-cache-dir -r requirements.lock.txt && pip install --no-cache-dir --no-deps .`) + `/health/ready` readiness check on Render.
+
+### Prerequisites & Configuration Placeholders
+Configure secrets exclusively in the Render and Vercel dashboards (never commit `.env` or credentials):
+- **MongoDB Atlas M0:** Create the `stratum` database with a `readWrite` database user and allow Render outbound IP ranges in Network Access.
+- **Clerk:** Add your frontend origin to **Authorized Parties**, and configure a webhook endpoint at `https://<your-render-service>.onrender.com/api/v1/webhooks/clerk` for `user.*` and `session.*` events.
+- **Render Environment Variables:**
+  - `MONGODB_URI=mongodb+srv://<user>:<url_encoded_password>@<cluster>.mongodb.net/?appName=Stratum`
+  - `MONGODB_DATABASE=stratum`, `MONGODB_TIMEOUT_MS=10000`, `MONGODB_MAX_POOL_SIZE=20`
+  - `AUTH_MODE=clerk`, `CLERK_PUBLISHABLE_KEY=pk_...`, `CLERK_SECRET_KEY=sk_...`, `CLERK_WEBHOOK_SECRET=whsec_...`
+  - `CLERK_AUTHORIZED_PARTIES=https://<your-vercel-app>.vercel.app`, `CORS_ORIGINS=https://<your-vercel-app>.vercel.app`, `ALLOWED_HOSTS=<your-render-service>.onrender.com`
+  - `EMBEDDED_WORKER_ENABLED=true`, `ARTIFACT_STORAGE_BACKEND=gridfs`, `MEMORY_LIMIT_MB=512`
+- **Vercel Environment Variables:**
+  - `VITE_API_BASE_URL=https://<your-render-service>.onrender.com`
+  - `VITE_CLERK_PUBLISHABLE_KEY=pk_...`
+
+### Free-Tier Limitations
+- **Idle Spin-Down:** Render Free services spin down after 15 minutes of inactivity (~60s cold start on the next request). Do not use artificial keep-alive traffic.
+- **Interrupted Jobs:** If Render spins down mid-simulation, `WorkerLeaseManager` expires the `15s` lease and the embedded worker reclaims `queued` / expired-lease jobs on wake-up.
+- **512 MB RAM Ceiling:** Oversized ML dataset generation (`numConfigs * replicationsPerConfig > 200`) and oversized optimization sweeps (`maxCandidates * screeningSeeds + validationSeeds > 250`) are rejected with `422 workload_too_large` rather than degrading accuracy.
+
+---
+
 ## Documentation Index
 
 - [examples/README.md](examples/README.md) — Step-by-step new user walkthrough with [demo-checkout-architecture.json](examples/demo-checkout-architecture.json)
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Render Free + Vercel Hobby + MongoDB Atlas M0 + Clerk Free deployment guide
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System boundaries, MongoDB collections, auth & `users` directory
 - [docs/DESIGN.md](docs/DESIGN.md) — Obsidian Engineering 2.0 design tokens, motion system, and signature workspaces
 - [docs/RULES.md](docs/RULES.md) — Scientific, cost, authentication, and security hardening rules
