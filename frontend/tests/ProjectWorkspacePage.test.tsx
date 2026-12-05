@@ -317,4 +317,55 @@ describe("ProjectWorkspacePage lifecycle polling & custom simulation", () => {
       resolveSubmit({ experiment: makeExp("queued") });
     });
   });
+  it("re-simulates an existing version using the baseline scenario without creating another version or scenario", async () => {
+    vi.mocked(api.listExperiments).mockResolvedValue({items:[makeExp("succeeded")], total:1});
+    vi.mocked(api.getExperiment).mockResolvedValue(makeDetail("succeeded"));
+    vi.mocked(api.submitExperiment).mockResolvedValue({experiment: {...makeExp("queued"),id:"exp-2"}});
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole("button", {name: /Re-simulate selected version/i}));
+    await waitFor(() => expect(api.submitExperiment).toHaveBeenCalledTimes(1));
+    expect(api.submitExperiment).toHaveBeenCalledWith("proj-1", expect.objectContaining({architectureVersionId:"arch-6",scenarioVersionId:"scen-1",replications:1}));
+    expect(api.createArchitecture).not.toHaveBeenCalled();
+    expect(api.createScenario).not.toHaveBeenCalled();
+  });
+
+  it("combines changes, saves once, re-simulates and selects the original baseline", async () => {
+    const baseline = makeDetail("succeeded");
+    const candidateChange = {priority:1,target_node_id:"app-1",parameter:"capacity",current_value:4,proposed_value:8,rationale:"Test capacity",expected_effect:"Requires simulation",trade_off:"Modeled cost"};
+    baseline.result!.bottlenecks = [{component_id:"app-1",component_type:"app_server",category:"capacity_rejection",severity:"critical",title:"Queue saturation",explanation:"Test evidence",supporting_metrics:{rejected:2},recommendations:[],limitations:"Single seed",candidate_changes:[candidateChange,{...candidateChange,priority:2,parameter:"queue_capacity",current_value:20,proposed_value:40}]}];
+    let saved: ArchitectureVersion | undefined;
+    let completed: ExperimentDetail | undefined;
+    const scenarios = await api.listScenarios("proj-1");
+    vi.mocked(api.listArchitectures).mockImplementation(async () => ({items:saved ? [saved,ARCH_6NODE] : [ARCH_6NODE],total:saved ? 2 : 1}));
+    vi.mocked(api.listExperiments).mockImplementation(async () => ({items:completed ? [completed.experiment,baseline.experiment] : [baseline.experiment],total:completed ? 2 : 1}));
+    vi.mocked(api.getExperiment).mockImplementation(async (_,id) => id === "exp-new" ? completed! : baseline);
+    vi.mocked(api.createArchitecture).mockImplementation(async (_,payload) => {
+      saved = {...ARCH_6NODE,...payload,id:"arch-new",version:2};
+      return saved;
+    });
+    vi.mocked(api.createScenario).mockImplementation(async (_,payload) => {
+      const scenario = {...scenarios.items[0],...payload,id:"scen-new"};
+      vi.mocked(api.listScenarios).mockResolvedValue({items:[...scenarios.items,scenario],total:2});
+      return scenario;
+    });
+    vi.mocked(api.submitExperiment).mockImplementation(async () => {
+      completed = {experiment:{...baseline.experiment,id:"exp-new",architectureVersionId:"arch-new",scenarioVersionId:"scen-new"},result:{...baseline.result!,bottlenecks:[],throughput_rps:20}};
+      return {experiment:completed.experiment};
+    });
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole("checkbox",{name:/Select app-1.capacity/}));
+    fireEvent.click(screen.getByRole("checkbox",{name:/Select app-1.queue_capacity/}));
+    fireEvent.click(screen.getByRole("button",{name:/Review selected/}));
+    fireEvent.click(screen.getByRole("button",{name:/Save & Re-simulate/}));
+    await waitFor(() => expect(screen.getByRole("combobox",{name:"Compare against baseline"})).toHaveValue("exp-1"));
+    expect(screen.getByText(/Comparing candidate exp-new against baseline exp-1/)).toBeInTheDocument();
+    expect(api.createArchitecture).toHaveBeenCalledTimes(1);
+    expect(api.createScenario).toHaveBeenCalledTimes(1);
+    expect(api.submitExperiment).toHaveBeenCalledTimes(1);
+    expect(saved!.nodes.find(n=>n.id==="app-1")).toMatchObject({capacity:8,queue_capacity:40});
+    expect(ARCH_6NODE.nodes.find(n=>n.id==="app-1")).toMatchObject({capacity:4,queue_capacity:20});
+    expect(api.saveDraft).not.toHaveBeenCalled();
+    expect(api.createScenario).toHaveBeenCalledWith("proj-1",expect.objectContaining({durationS:10,warmupS:1,drainS:1,seed:42}));
+  });
+
 });

@@ -1,3 +1,5 @@
+import { InfoPopover } from "../../components/InfoPopover";
+import { Modal } from "../../components/Modal";
 import {
   addEdge,
   Background,
@@ -157,6 +159,8 @@ function DesignerInner() {
       setEdges(loadedEdges);
       setActiveVersionId(v.id);
       setDirty(false);
+      setDraftStatus("idle");
+      setStatusMsg(null);
       setHistory([]);
       setFuture([]);
       setTimeout(() => fitView({ padding: 0.2 }), 50);
@@ -623,7 +627,7 @@ function DesignerInner() {
               Unsaved
             </span>
           )}
-          {statusMsg && (
+          {statusMsg && !statusMsg.startsWith("Draft ") && (
             <span className="font-mono text-[11px] text-[#34D399]">{statusMsg}</span>
           )}
           {projectId && draftStatus !== "idle" && (
@@ -895,10 +899,10 @@ function DesignerInner() {
       )}
 
       {projectId && simSettingsOpen && (
-        <div className="border-b border-[#2A3240] bg-[#0F141D] px-4 py-2.5 flex flex-wrap items-end gap-3 text-xs">
+        <div className="border-b border-[#2A3240] bg-[#0F141D] px-4 py-2.5 flex shrink-0 flex-wrap items-end gap-3 text-xs">
           <div>
             <label htmlFor="des-sim-dur" className="block text-[10px] text-[#8B95A7] mb-0.5">
-              Duration (s)
+              Duration (s) <InfoPopover label="Duration (s) help" title="Duration (s)">How long workload arrivals are generated, in simulated seconds.</InfoPopover>
             </label>
             <input
               id="des-sim-dur"
@@ -912,7 +916,7 @@ function DesignerInner() {
           </div>
           <div>
             <label htmlFor="des-sim-warmup" className="block text-[10px] text-[#8B95A7] mb-0.5">
-              Warm-up (s)
+              Warm-up (s) <InfoPopover label="Warm-up (s) help" title="Warm-up (s)">Initial simulated time excluded from the observation window; must be shorter than duration.</InfoPopover>
             </label>
             <input
               id="des-sim-warmup"
@@ -926,7 +930,7 @@ function DesignerInner() {
           </div>
           <div>
             <label htmlFor="des-sim-drain" className="block text-[10px] text-[#8B95A7] mb-0.5">
-              Drain (s)
+              Drain (s) <InfoPopover label="Drain (s) help" title="Drain (s)">Extra time after arrivals stop for pending requests to finish.</InfoPopover>
             </label>
             <input
               id="des-sim-drain"
@@ -940,7 +944,7 @@ function DesignerInner() {
           </div>
           <div>
             <label htmlFor="des-sim-seed" className="block text-[10px] text-[#8B95A7] mb-0.5">
-              Seed
+              Seed <InfoPopover label="Seed help" title="Seed">Controls random draws. Keep the same seed and inputs when comparing runs.</InfoPopover>
             </label>
             <input
               id="des-sim-seed"
@@ -953,7 +957,7 @@ function DesignerInner() {
           </div>
           <div>
             <label htmlFor="des-sim-reps" className="block text-[10px] text-[#8B95A7] mb-0.5">
-              Reps (1–20)
+              Reps (1–20) <InfoPopover label="Reps (1–20) help" title="Reps (1–20)">Independent seeded replications. Keep the same count for comparisons; one run does not establish statistical significance.</InfoPopover>
             </label>
             <input
               id="des-sim-reps"
@@ -976,10 +980,8 @@ function DesignerInner() {
       )}
 
       {guideOpen && (
-        <section
-          aria-label="About this Designer"
-          className="border-b border-[#2A3240] bg-[#0F141D] px-4 py-3 text-xs space-y-2.5 max-h-64 overflow-y-auto"
-        >
+        <Modal title="About this Designer" onClose={() => setGuideOpen(false)}>
+          <div className="text-xs space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-semibold text-[#F1F5F9]">About this Designer — 7 Components &amp; Rules</h2>
             <button
@@ -1009,7 +1011,8 @@ function DesignerInner() {
               </div>
             ))}
           </div>
-        </section>
+          </div>
+        </Modal>
       )}
 
       {/* Main 3-Pane Designer */}

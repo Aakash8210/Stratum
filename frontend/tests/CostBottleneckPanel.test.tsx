@@ -109,3 +109,62 @@ describe("CostBottleneckPanel Review & Apply Change", () => {
     expect(onAppliedVersion).toHaveBeenCalledTimes(1);
   });
 });
+
+it("saves two selected recommendations together and preserves the baseline", async () => {
+  vi.mocked(api.createArchitecture).mockClear();
+  const findings = structuredClone(FINDINGS);
+  findings[0].candidate_changes!.push({ ...findings[0].candidate_changes![0], parameter: "queue_capacity", current_value: 5, proposed_value: 10, priority: 2 });
+  vi.mocked(api.createArchitecture).mockResolvedValue({ ...BASE_ARCH, id: "batch", version: 3 });
+  render(<MemoryRouter><CostBottleneckPanel bottlenecks={findings} projectId="proj-1" architecture={BASE_ARCH} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Select app-1.capacity/i }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Select app-1.queue_capacity/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Review selected/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Save as New Version/i }));
+  await waitFor(() => expect(api.createArchitecture).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(api.createArchitecture).mock.lastCall![1].nodes[1]).toMatchObject({ capacity: 2, queue_capacity: 10 });
+  expect(BASE_ARCH.nodes[1]).toMatchObject({ capacity: 1, queue_capacity: 5 });
+});
+
+it("protects an existing draft instead of overwriting it", async () => {
+  vi.mocked(api.getDraft).mockResolvedValue({ draft: { revision: 7 } as any });
+  vi.mocked(api.saveDraft).mockClear();
+  render(<MemoryRouter><CostBottleneckPanel bottlenecks={FINDINGS} projectId="proj-1" architecture={BASE_ARCH} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /Review & Apply/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Apply to New Draft/i }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/existing draft/i);
+  expect(api.saveDraft).not.toHaveBeenCalled();
+});
+
+it("rejects stale candidate values", async () => {
+  vi.mocked(api.createArchitecture).mockClear();
+  render(<MemoryRouter><CostBottleneckPanel bottlenecks={FINDINGS} projectId="proj-1" architecture={{...BASE_ARCH, nodes: BASE_ARCH.nodes.map(n => n.id === 'app-1' ? {...n, capacity: 8} : n)}} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /Review & Apply/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Save as New Version/i }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/changed|stale/i);
+  expect(api.createArchitecture).not.toHaveBeenCalled();
+});
+
+it("retries simulation without saving another version", async () => {
+  vi.mocked(api.createArchitecture).mockClear();
+  vi.mocked(api.createArchitecture).mockResolvedValue({...BASE_ARCH, id:"new", version:2});
+  const onResimulate=vi.fn().mockRejectedValueOnce(new Error('Temporary outage')).mockResolvedValueOnce(undefined);
+  render(<MemoryRouter><CostBottleneckPanel bottlenecks={FINDINGS} projectId="proj-1" architecture={BASE_ARCH} onResimulate={onResimulate}/></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button',{name:/Review & Apply/i}));
+  fireEvent.click(screen.getByRole('button',{name:/Save & Re-simulate/i}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Temporary outage');
+  fireEvent.click(screen.getByRole('button',{name:/Retry Re-simulation/i}));
+  await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(api.createArchitecture).toHaveBeenCalledTimes(1);
+  expect(onResimulate).toHaveBeenCalledTimes(2);
+});
+
+
+it("creates a new draft with a zero-revision guard and preserves request timeout", async () => {
+  vi.mocked(api.getDraft).mockResolvedValue({draft:null});
+  vi.mocked(api.saveDraft).mockReset().mockResolvedValue({draft:{revision:1} as any});
+  render(<MemoryRouter><CostBottleneckPanel bottlenecks={FINDINGS} projectId="proj-1" architecture={{...BASE_ARCH,requestTimeoutS:5}} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button",{name:/Review & Apply/}));
+  fireEvent.click(screen.getByRole("button",{name:/Apply to New Draft/}));
+  await waitFor(()=>expect(api.saveDraft).toHaveBeenCalledTimes(1));
+  expect(api.saveDraft).toHaveBeenCalledWith("proj-1",expect.objectContaining({expectedRevision:0,baseVersionId:"arch-1",requestTimeoutS:5}));
+});

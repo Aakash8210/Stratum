@@ -9,6 +9,7 @@ import type {
   Project,
   ScenarioVersion,
 } from "../../api/types";
+import { resimulate, type PendingSimulation } from "./resimulate";
 import { AnalyticsCharts } from "./AnalyticsCharts";
 import { CostBottleneckPanel } from "./CostBottleneckPanel";
 import { PlaybackHeatmapCanvas } from "./PlaybackHeatmapCanvas";
@@ -85,6 +86,8 @@ export function ProjectWorkspacePage() {
   const [failDropProb, setFailDropProb] = useState("0.0");
 
   const [baselineDetail, setBaselineDetail] = useState<ExperimentDetail | null>(null);
+  const resimulating = useRef(false);
+  const pendingSimulation = useRef<PendingSimulation>({});
   const [running, setRunning] = useState(false);
 
   const selectedIdRef = useRef<string | null>(requestedExpId);
@@ -136,7 +139,7 @@ export function ProjectWorkspacePage() {
       const targetId = opts?.selectExperimentId ?? selectedIdRef.current ?? e.items[0]?.id ?? null;
       if (targetId && e.items.some((item) => item.id === targetId)) {
         const detail = await api.getExperiment(projectId, targetId);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || (selectedIdRef.current && selectedIdRef.current !== targetId)) return;
         setSelectedDetail(detail);
         selectedIdRef.current = detail.experiment.id;
       }
@@ -397,7 +400,7 @@ export function ProjectWorkspacePage() {
     selectedIdRef.current = expId;
     setSearchParams({ experiment: expId }, { replace: true });
     const detail = await api.getExperiment(projectId, expId);
-    setSelectedDetail(detail);
+    if (selectedIdRef.current === expId) { setSelectedDetail(detail); setBaselineDetail(null); }
   }
 
   async function cancelExp(expId: string) {
@@ -422,11 +425,26 @@ export function ProjectWorkspacePage() {
     [scenarios, selectedDetail]
   );
 
+  async function runFromBaseline(saved: ArchitectureVersion) {
+    if (!projectId || !selectedScenario || !selectedDetail || resimulating.current) return;
+    resimulating.current = true;
+    setRunning(true);
+    try {
+      const baseline = selectedDetail;
+      const sub = await resimulate(projectId, saved, selectedScenario, baseline, pendingSimulation.current);
+      setBaselineDetail(baseline);
+      selectedIdRef.current = sub.experiment.id;
+      setSearchParams({ experiment: sub.experiment.id }, { replace: true });
+      await refresh({ selectExperimentId: sub.experiment.id });
+    } finally { resimulating.current = false; setRunning(false); }
+  }
+
   const selectedTrafficRate = useMemo(() => {
+    if (selectedScenario?.rateRpsOverride != null) return selectedScenario.rateRpsOverride;
     if (!selectedArch) return null;
     const src = selectedArch.nodes.find((n) => n.type === "traffic_source");
     return src && typeof src.rate_rps === "number" ? src.rate_rps : null;
-  }, [selectedArch]);
+  }, [selectedArch, selectedScenario]);
 
   return (
     <div className="space-y-6">
@@ -827,7 +845,7 @@ export function ProjectWorkspacePage() {
         </div>
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="space-y-6">
         <section className="space-y-3 min-w-0">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-medium text-zinc-300">Experiments</h2>
@@ -840,7 +858,7 @@ export function ProjectWorkspacePage() {
               No experiments queued yet.
             </div>
           ) : (
-            <ul className="divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-900/40">
+            <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 max-h-60 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/40">
               {experiments.map((exp) => {
                 const expArch = architectures.find((a) => a.id === exp.architectureVersionId);
                 const isSelected = selectedDetail?.experiment.id === exp.id;
@@ -906,13 +924,15 @@ export function ProjectWorkspacePage() {
                   .filter((e) => e.status === "succeeded" && e.id !== selectedDetail.experiment.id)
                   .map((e) => (
                     <option key={e.id} value={e.id}>
-                      Baseline {e.id.slice(0, 8)} (seed {e.seed})
+                      Baseline {e.id.slice(0, 8)} · v{architectures.find(a => a.id === e.architectureVersionId)?.version ?? "?"} · seed {e.seed}
                     </option>
                   ))}
               </select>
             )}
           </div>
 
+          {selectedDetail?.result && selectedScenario && activeCustomArch && <button type="button" disabled={running} onClick={() => runFromBaseline(activeCustomArch).catch(err => setError(err instanceof Error ? err.message : "Unable to re-simulate."))} className="rounded border border-[#66E3C4] px-3 py-2 text-xs text-[#66E3C4] disabled:opacity-40">Re-simulate selected version with this result’s settings</button>}
+          {selectedDetail && selectedArchId !== selectedDetail.experiment.architectureVersionId && <p role="status" className="rounded border border-[#FBBF24]/40 p-3 text-xs text-[#FBBF24]">Results below belong to Architecture v{selectedArch?.version ?? "?"}; the run form above targets v{activeCustomArch?.version ?? "?"}. Changing that form does not change these results.</p>}
           {selectedDetail && (
             <div className="rounded border border-[#2A3240] bg-[#141923] p-3 text-xs grid gap-2 sm:grid-cols-4">
               <div>
@@ -951,6 +971,7 @@ export function ProjectWorkspacePage() {
             </div>
           )}
 
+          {selectedDetail?.result && baselineDetail?.result && <p className="text-xs text-[#8B95A7]">Comparing candidate {selectedDetail.experiment.id.slice(0, 8)} against baseline {baselineDetail.experiment.id.slice(0, 8)}. Deltas are observations, not proof of improvement; verify equal workload, horizon, seed, replications, failures and pricing. Latencies include successful requests only.</p>}
           {selectedDetail?.result && baselineDetail?.result && (
             <div className="rounded border border-[#818CF8]/40 bg-[#141923] p-3 font-mono text-xs tabular-nums grid grid-cols-2 sm:grid-cols-6 gap-3">
               <div>
@@ -1005,6 +1026,8 @@ export function ProjectWorkspacePage() {
             <div className="space-y-4">
               <AnalyticsCharts result={selectedDetail.result} />
               <CostBottleneckPanel
+                key={selectedDetail.experiment.id}
+                onResimulate={selectedScenario ? runFromBaseline : undefined}
                 cost={selectedDetail.result.cost_estimate}
                 bottlenecks={selectedDetail.result.bottlenecks}
                 result={selectedDetail.result}
@@ -1026,9 +1049,7 @@ export function ProjectWorkspacePage() {
                 <>
                   <div className="inline-flex items-center gap-1.5 font-medium text-[#F1F5F9]">
                     <Info className="h-3.5 w-3.5 text-[#66E3C4]" />
-                    <span>
-                      Experiment status: <span className="font-mono">{selectedDetail.experiment.status}</span>
-                    </span>
+                    <span>Simulation progress</span>
                   </div>
                   <p>
                     {selectedDetail.experiment.status === "queued" &&

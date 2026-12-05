@@ -1,8 +1,10 @@
 import { AlertTriangle, CheckCircle2, Cpu, DollarSign, ShieldAlert, Wrench } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, ApiClientError } from "../../api/client";
+import { api } from "../../api/client";
+import { Modal } from "../../components/Modal";
+import { applyRecommendations } from "./recommendations";
 import { InfoPopover } from "../../components/InfoPopover";
 import { ANALYTICS_HELP } from "../help/helpRegistry";
 import { STRATUM_TRANSITIONS } from "../../styles/motion";
@@ -20,6 +22,7 @@ interface CostBottleneckPanelProps {
   result?: SimulationResultMetrics;
   projectId?: string;
   architecture?: ArchitectureVersion | null;
+  onResimulate?: (saved: ArchitectureVersion) => Promise<void>;
   onAppliedVersion?: (saved: ArchitectureVersion) => void;
 }
 
@@ -30,101 +33,57 @@ export function CostBottleneckPanel({
   projectId,
   architecture,
   onAppliedVersion,
+  onResimulate,
 }: CostBottleneckPanelProps) {
   const navigate = useNavigate();
   const [insightTab, setInsightTab] = useState<"performance" | "reliability" | "cost">("performance");
-  const [reviewCandidate, setReviewCandidate] = useState<CandidateChange | null>(null);
-  const [editedValue, setEditedValue] = useState<string>("");
+  const [selected, setSelected] = useState<CandidateChange[]>([]);
+  const [review, setReview] = useState<{ candidate: CandidateChange; value: string }[] | null>(null);
   const [applying, setApplying] = useState(false);
+  const busy = useRef(false);
+  const savedRef = useRef<ArchitectureVersion | null>(null);
   const [applyMsg, setApplyMsg] = useState<string | null>(null);
   const [applyErr, setApplyErr] = useState<string | null>(null);
 
   if (!cost && !bottlenecks && !result) return null;
 
-  const openReview = (cand: CandidateChange) => {
-    setReviewCandidate(cand);
-    setEditedValue(String(cand.proposed_value));
+  const openReview = (candidates: CandidateChange[]) => {
+    setReview(candidates.map(candidate => ({candidate, value: String(candidate.proposed_value)})));
+    savedRef.current = null;
     setApplyErr(null);
     setApplyMsg(null);
   };
-
-  const buildModifiedNodes = (cand: CandidateChange, rawVal: string): Record<string, unknown>[] => {
-    if (!architecture) return [];
-    const parsed: number | string =
-      typeof cand.current_value === "number" ? Number(rawVal) : rawVal.trim();
-    if (typeof cand.current_value === "number" && (!Number.isFinite(parsed as number) || (parsed as number) < 0)) {
-      throw new Error("Enter a valid non-negative number.");
-    }
-    if (
-      (cand.parameter === "capacity" || cand.parameter === "queue_capacity") &&
-      typeof parsed === "number" &&
-      !Number.isInteger(parsed)
-    ) {
-      throw new Error(`${cand.parameter} must be a whole integer.`);
-    }
-    if (cand.parameter === "capacity" && typeof parsed === "number" && parsed < 1) {
-      throw new Error("capacity must be >= 1.");
-    }
-    return architecture.nodes.map((n) =>
-      n.id === cand.target_node_id ? { ...n, [cand.parameter]: parsed } : { ...n }
-    );
-  };
-
-  const handleApplyToDraft = async () => {
-    if (!projectId || !architecture || !reviewCandidate) return;
+  const apply = async (mode: "draft" | "version" | "simulate") => {
+    if (!projectId || !architecture || !review || busy.current) return;
+    busy.current = true;
     setApplying(true);
     setApplyErr(null);
     try {
-      const updatedNodes = buildModifiedNodes(reviewCandidate, editedValue);
-      await api.saveDraft(projectId, {
-        name: `${architecture.name} (Modified Draft)`,
-        nodes: updatedNodes,
-        edges: architecture.edges,
-        positions: architecture.positions ?? {},
-        baseVersionId: architecture.id,
-      });
-      setReviewCandidate(null);
-      navigate(`/projects/${projectId}/designer`);
-    } catch (err) {
-      setApplyErr(
-        err instanceof ApiClientError
-          ? err.message
-          : err instanceof Error
-          ? err.message
-          : "Failed to save draft."
-      );
-    } finally {
-      setApplying(false);
-    }
-  };
-
-  const handleSaveAsNewVersion = async () => {
-    if (!projectId || !architecture || !reviewCandidate) return;
-    setApplying(true);
-    setApplyErr(null);
-    try {
-      const updatedNodes = buildModifiedNodes(reviewCandidate, editedValue);
-      const saved = await api.createArchitecture(projectId, {
-        name: `v${architecture.version} + ${reviewCandidate.target_node_id}.${reviewCandidate.parameter}=${editedValue}`,
-        nodes: updatedNodes,
-        edges: architecture.edges,
-        positions: architecture.positions ?? {},
+      const nodes = applyRecommendations(architecture, review);
+      const payload = {
+        name: `v${architecture.version} + ${review.length} reviewed change(s)`,
+        nodes, edges: architecture.edges, positions: architecture.positions ?? {},
         requestTimeoutS: architecture.requestTimeoutS,
-      });
-      setReviewCandidate(null);
-      setApplyMsg(`Created Architecture v${saved.version}. Select it above to re-simulate and compare.`);
-      onAppliedVersion?.(saved);
+      };
+      if (mode === "draft") {
+        const { draft } = await api.getDraft(projectId);
+        if (draft) throw new Error("An existing draft is preserved. Save these changes as a new version, or finish your draft in Designer first.");
+        await api.saveDraft(projectId, { ...payload, baseVersionId: architecture.id, expectedRevision: 0 });
+        navigate(`/projects/${projectId}/designer`);
+      } else {
+        // Keep a successful save if submitting the simulation fails: retry must not create another version.
+        if (!savedRef.current) {
+          savedRef.current = await api.createArchitecture(projectId, payload);
+          onAppliedVersion?.(savedRef.current);
+        }
+        if (mode === "simulate") await onResimulate?.(savedRef.current);
+        setApplyMsg(`Created Architecture v${savedRef.current.version}. ${mode === "simulate" ? "Simulation submitted; original experiment selected as baseline." : "Saved only; re-simulate to measure its effect."}`);
+      }
+      setReview(null);
+      setSelected([]);
     } catch (err) {
-      setApplyErr(
-        err instanceof ApiClientError
-          ? err.message
-          : err instanceof Error
-          ? err.message
-          : "Failed to save architecture version."
-      );
-    } finally {
-      setApplying(false);
-    }
+      setApplyErr(err instanceof Error ? err.message : "Unable to apply changes.");
+    } finally { busy.current = false; setApplying(false); }
   };
 
   const successPct =
@@ -134,6 +93,11 @@ export function CostBottleneckPanel({
       ? (result.p95_latency_s / result.mean_latency_s).toFixed(2)
       : null;
   const topBottleneck = bottlenecks?.[0];
+  const componentName = (id: string) => {
+    const node = architecture?.nodes.find(n => n.id === id);
+    const names: Record<string, string> = {app_server: "Application Server", database: "Database", cache: "Cache", load_balancer: "Load Balancer", traffic_source: "Traffic Source", message_queue: "Message Queue", background_worker: "Background Worker"};
+    return node ? `${node.label ?? names[String(node.type)] ?? node.type} (${id})` : id;
+  };
 
   return (
     <div className="space-y-4">
@@ -186,9 +150,8 @@ export function CostBottleneckPanel({
                   {tailRatio ? `${tailRatio}x` : "N/A"}
                 </div>
                 <p className="mt-1 text-[11px] text-[#8B95A7]">
-                  {tailRatio && Number(tailRatio) > 2.2
-                    ? "High queueing variance increases tail latency relative to mean service time."
-                    : "Latency distribution remains bounded near mean service time."}
+                  {!tailRatio ? "Insufficient successful-request latency data." : `P95 is ${tailRatio}× mean end-to-end latency for successful requests only. This ratio does not establish system health or identify the cause of delay.`}
+                  {result.successful < result.generated && " Rejected, failed, timed-out and unfinished requests are excluded; assess outcomes alongside latency."}
                 </p>
               </div>
               <div className="rounded border border-[#2A3240] bg-[#090B10] p-3">
@@ -203,12 +166,12 @@ export function CostBottleneckPanel({
               <div className="rounded border border-[#2A3240] bg-[#090B10] p-3">
                 <div className="text-[10px] font-mono text-[#8B95A7]">Primary Lever</div>
                 <div className="mt-1 font-mono text-sm font-semibold text-[#F1F5F9]">
-                  {topBottleneck ? topBottleneck.component_id : "Balanced"}
+                  {topBottleneck ? componentName(topBottleneck.component_id) : "No finding"}
                 </div>
                 <p className="mt-1 text-[11px] text-[#8B95A7]">
                   {topBottleneck
-                    ? topBottleneck.recommendations[0] ?? topBottleneck.title
-                    : "No single component dominates queueing delay."}
+                    ? "Review the measured evidence below. Candidate changes are hypotheses and require controlled re-simulation."
+                    : "No bottleneck was reported by the available rules; this is not proof of balanced performance."}
                 </p>
               </div>
             </div>
@@ -303,7 +266,7 @@ export function CostBottleneckPanel({
               </InfoPopover>
             </div>
             <span className="font-mono text-[10px] text-[#8B95A7]">
-              {cost.source} · {cost.effective_date}
+              STRATUM estimate · catalog provenance: {cost.source} · {cost.effective_date}
             </span>
           </div>
 
@@ -412,7 +375,7 @@ export function CostBottleneckPanel({
                           b.severity === "critical" ? "text-[#F87171]" : "text-[#FBBF24]"
                         }`}
                       />
-                      <span className="text-xs font-medium text-[#F1F5F9]">{b.title}</span>
+                      <span className="text-xs font-medium text-[#F1F5F9]">{b.title.replace(b.component_id, componentName(b.component_id))}</span>
                     </div>
                     <span
                       className={`font-mono text-[10px] uppercase ${
@@ -436,10 +399,14 @@ export function CostBottleneckPanel({
                   <div className="flex flex-wrap gap-2 font-mono text-[10px] text-[#F1F5F9]">
                     {Object.entries(b.supporting_metrics).map(([k, v]) => (
                       <span key={k} className="rounded border border-[#2A3240] bg-[#090B10] px-1.5 py-0.5">
-                        {k}: {v}
+                        {k.replace(/_/g, " ").replace("utilization pct", "occupancy %").replace("local service pct", "local service %").replace("rejection rate pct", "rejection rate %")}: {v}
                       </span>
                     ))}
                   </div>
+
+                  {typeof b.supporting_metrics.utilization_pct === "number" && typeof b.supporting_metrics.local_service_pct === "number" && b.supporting_metrics.utilization_pct - b.supporting_metrics.local_service_pct > 20 && (
+                    <p className="text-xs text-[#FBBF24]">Occupancy exceeds local service by {(b.supporting_metrics.utilization_pct - b.supporting_metrics.local_service_pct).toFixed(1)} percentage points. This suggests slots are held outside local service, including possible synchronous downstream or network waiting; it is not a direct measurement of downstream wait. Inspect downstream metrics and link delays before choosing capacity increases.</p>
+                  )}
 
                   {b.candidate_changes && b.candidate_changes.length > 0 ? (
                     <div className="space-y-1.5 pt-1">
@@ -457,10 +424,13 @@ export function CostBottleneckPanel({
                               <span className="text-[#8B95A7]">{String(cand.current_value)}</span> →{" "}
                               <span className="text-[#66E3C4]">{String(cand.proposed_value)}</span>
                             </span>
+                            {projectId && architecture && <label className="flex items-center gap-2">
+                              <input type="checkbox" aria-label={`Select ${cand.target_node_id}.${cand.parameter} priority ${cand.priority}`} checked={selected.includes(cand)} onChange={e => setSelected(prev => e.target.checked ? [...prev, cand] : prev.filter(c => c !== cand))} /> Select
+                            </label>}
                             {projectId && architecture && (
                               <button
                                 type="button"
-                                onClick={() => openReview(cand)}
+                                onClick={() => openReview([cand])}
                                 className="inline-flex items-center gap-1 rounded border border-[#66E3C4]/50 bg-[#66E3C4]/10 px-2 py-0.5 font-mono text-[10px] text-[#66E3C4] hover:bg-[#66E3C4]/20"
                               >
                                 <Wrench className="h-3 w-3" />
@@ -495,75 +465,29 @@ export function CostBottleneckPanel({
             </div>
           )}
 
+          {projectId && architecture && <button type="button" disabled={!selected.length} onClick={() => openReview(selected)} className="rounded bg-[#66E3C4] px-3 py-2 text-xs text-[#090B10] disabled:opacity-40">Review selected ({selected.length})</button>}
+
           {applyMsg && (
             <div className="rounded border border-[#34D399]/40 bg-[#34D399]/10 px-3 py-2 text-xs text-[#34D399]">
               {applyMsg}
             </div>
           )}
 
-          {reviewCandidate && (
-            <div
-              role="dialog"
-              aria-label="Review Suggested Change"
-              className="rounded border border-[#66E3C4]/50 bg-[#090B10] p-3 space-y-2.5 text-xs"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#F1F5F9]">
-                  Review Change: {reviewCandidate.target_node_id}.{reviewCandidate.parameter}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setReviewCandidate(null)}
-                  className="text-[11px] text-[#8B95A7] hover:text-[#F1F5F9]"
-                >
-                  Reject / Cancel
-                </button>
-              </div>
-              <p className="text-[11px] text-[#8B95A7]">{reviewCandidate.rationale}</p>
-              <div className="flex flex-wrap items-end gap-3">
-                <div>
-                  <span className="block text-[10px] font-mono text-[#8B95A7]">Current</span>
-                  <span className="font-mono text-[#F1F5F9]">{String(reviewCandidate.current_value)}</span>
-                </div>
-                <div>
-                  <label htmlFor="review-prop-val" className="block text-[10px] font-mono text-[#8B95A7]">
-                    Proposed Value
-                  </label>
-                  <input
-                    id="review-prop-val"
-                    type="text"
-                    value={editedValue}
-                    onChange={(e) => setEditedValue(e.target.value)}
-                    className="w-36 rounded border border-[#2A3240] bg-[#141923] px-2 py-1 font-mono text-xs text-[#66E3C4]"
-                  />
-                </div>
-                <button
-                  type="button"
-                  disabled={applying}
-                  onClick={handleApplyToDraft}
-                  className="rounded border border-[#2A3240] bg-[#1B2230] px-2.5 py-1 text-[11px] font-medium text-[#F1F5F9] hover:border-[#66E3C4] disabled:opacity-40"
-                >
-                  Apply to New Draft
-                </button>
-                <button
-                  type="button"
-                  disabled={applying}
-                  onClick={handleSaveAsNewVersion}
-                  className="rounded bg-[#66E3C4] px-2.5 py-1 text-[11px] font-medium text-[#090B10] hover:bg-[#52D1B2] disabled:opacity-40"
-                >
-                  Save as New Version
-                </button>
-              </div>
-              {applyErr && (
-                <p role="alert" className="text-[11px] text-[#F87171]">
-                  {applyErr}
-                </p>
-              )}
-              <p className="text-[10px] text-[#8B95A7]">
-                Original architecture version remains immutable. Re-simulate after saving to verify measured changes.
-              </p>
+          {review && <Modal title="Review Suggested Changes" onClose={() => { if (!applying) setReview(null); }}>
+            <p className="mb-3 text-xs">Baseline: Architecture v{architecture?.version}. All selected changes are saved together once. Original versions and existing drafts are preserved.</p>
+            {review.map(({candidate: c, value}, i) => <div key={i} className="mb-3 rounded border border-[#2A3240] p-3 text-xs">
+              <p>Review Change: {c.target_node_id}.{c.parameter}</p><p>{c.rationale}</p>
+              <label>Current {String(c.current_value)} → Proposed Value
+                <input aria-label={`Proposed ${c.target_node_id}.${c.parameter}`} disabled={applying || !!savedRef.current} value={value} onChange={e => setReview(prev => prev!.map((row, j) => j === i ? {...row, value: e.target.value} : row))} className="ml-2 w-24 rounded border bg-[#090B10] p-1" />
+              </label>
+            </div>)}
+            <div className="flex flex-wrap gap-3 text-xs">
+              <button disabled={applying || !!savedRef.current} onClick={() => apply("draft")}>Apply to New Draft</button>
+              <button disabled={applying} onClick={() => apply("version")}>Save as New Version</button>
+              {onResimulate && <button disabled={applying} onClick={() => apply("simulate")} className="rounded bg-[#66E3C4] px-3 py-2 text-[#090B10]">{savedRef.current ? "Retry Re-simulation" : "Save & Re-simulate"}</button>}
             </div>
-          )}
+            {applyErr && <p role="alert" className="mt-3 text-xs text-[#F87171]">{applyErr}</p>}
+          </Modal>}
         </div>
       )}
     </div>

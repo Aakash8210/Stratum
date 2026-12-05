@@ -61,6 +61,7 @@ export interface ScenarioVersion {
 }
 
 export interface Experiment {
+  replications?: number;
   id: string;
   projectId: string;
   architectureVersionId: string;

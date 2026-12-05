@@ -131,6 +131,8 @@ export const api = {
       drainS?: number;
       seed: number;
       failureEvents?: FailureEventSpec[];
+      rateRpsOverride?: number | null;
+      requestTimeoutSOverride?: number | null;
     }
   ): Promise<ScenarioVersion> {
     return request(`/api/v1/projects/${projectId}/scenarios`, {
@@ -148,6 +150,7 @@ export const api = {
       scenarioVersionId: string;
       replications?: number;
       idempotencyKey?: string;
+      pricingCatalogId?: string;
     }
   ): Promise<{ experiment: Experiment }> {
     return request(`/api/v1/projects/${projectId}/experiments`, {
