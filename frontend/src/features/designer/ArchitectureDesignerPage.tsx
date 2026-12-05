@@ -14,6 +14,7 @@ import {
 } from "@xyflow/react";
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   Download,
   PanelRightClose,
@@ -22,6 +23,7 @@ import {
   Redo2,
   Save,
   Search,
+  SlidersHorizontal,
   Undo2,
   Upload,
 } from "lucide-react";
@@ -32,10 +34,13 @@ import { api, ApiClientError } from "../../api/client";
 import { STRATUM_TRANSITIONS } from "../../styles/motion";
 import type { ArchitectureVersion, Project } from "../../api/types";
 import { useCommandActions } from "../../components/CommandContext";
+import { COMPONENT_HELP, DESIGNER_CONCEPTS_HELP } from "../help/helpRegistry";
 import {
+  ALLOWED_TARGETS,
   COMPONENT_CATALOG,
   makeFullCloudTemplate,
   makeVerticalSliceTemplate,
+  stripInternalConfig,
   validateDesignerGraph,
   type ComponentType,
   type InfraEdge,
@@ -88,8 +93,19 @@ function DesignerInner() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
-  const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "conflict" | "recovered">("idle");
+  const [draftStatus, setDraftStatus] = useState<
+    "idle" | "saving" | "saved" | "conflict" | "recovered" | "error"
+  >("idle");
   const [draftConflict, setDraftConflict] = useState(false);
+
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [simSettingsOpen, setSimSettingsOpen] = useState(false);
+  const [simDurationS, setSimDurationS] = useState("20");
+  const [simWarmupS, setSimWarmupS] = useState("0");
+  const [simDrainS, setSimDrainS] = useState("0");
+  const [simSeed, setSimSeed] = useState("42");
+  const [simReps, setSimReps] = useState("1");
+  const simIdempotencyRef = useRef<string | null>(null);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -207,34 +223,45 @@ function DesignerInner() {
       });
   }, [fitView, projectId, loadVersionIntoCanvas, setEdges, setNodes]);
 
+  const validation = useMemo(() => validateDesignerGraph(nodes, edges), [nodes, edges]);
+
+  const buildApiPayload = useCallback(() => {
+    const positions: Record<string, { x: number; y: number }> = {};
+    const apiNodes = nodes.map((n) => {
+      positions[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+      const cleanCfg = stripInternalConfig(n.data.config);
+      const base: Record<string, unknown> = {
+        id: n.id,
+        type: n.data.componentType,
+        ...cleanCfg,
+      };
+      if (
+        n.data.componentType !== "traffic_source" &&
+        n.data.componentType !== "app_server" &&
+        n.data.componentType !== "database"
+      ) {
+        base.label = n.data.label;
+      }
+      return base;
+    });
+    const apiEdges = edges.map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      kind: e.data?.kind ?? "sync",
+    }));
+    return { apiNodes, apiEdges, positions };
+  }, [edges, nodes]);
+
   useEffect(() => {
     if (!projectId || !dirty || draftConflict || draftRevision === null) return;
+    if (!validation.isDesignValid) {
+      return;
+    }
     setDraftStatus("saving");
     const timer = window.setTimeout(async () => {
       try {
-        const positions: Record<string, { x: number; y: number }> = {};
-        const apiNodes = nodes.map((n) => {
-          positions[n.id] = { x: n.position.x, y: n.position.y };
-          const base: Record<string, unknown> = {
-            id: n.id,
-            type: n.data.componentType,
-            ...n.data.config,
-          };
-          if (
-            n.data.componentType !== "traffic_source" &&
-            n.data.componentType !== "app_server" &&
-            n.data.componentType !== "database"
-          ) {
-            base.label = n.data.label;
-          }
-          return base;
-        });
-        const apiEdges = edges.map((e) => ({
-          id: e.id,
-          source: e.source,
-          target: e.target,
-          kind: e.data?.kind ?? "sync",
-        }));
+        const { apiNodes, apiEdges, positions } = buildApiPayload();
         const res = await api.saveDraft(projectId, {
           name: `${project?.name ?? "Architecture"} Draft`,
           nodes: apiNodes,
@@ -249,14 +276,23 @@ function DesignerInner() {
         if (err instanceof ApiClientError && err.code === "draft_conflict") {
           setDraftConflict(true);
           setDraftStatus("conflict");
-          setErrorMsg("Draft conflict: modified in another session. Reload to sync.");
+          setErrorMsg(null);
+        } else {
+          setDraftStatus("error");
         }
       }
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [activeVersionId, dirty, draftConflict, draftRevision, edges, nodes, project?.name, projectId]);
-
-  const validation = useMemo(() => validateDesignerGraph(nodes, edges), [nodes, edges]);
+  }, [
+    activeVersionId,
+    buildApiPayload,
+    dirty,
+    draftConflict,
+    draftRevision,
+    project?.name,
+    projectId,
+    validation.isDesignValid,
+  ]);
 
   const selectedNode = useMemo(
     () => nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -295,12 +331,29 @@ function DesignerInner() {
   const onConnect = useCallback(
     (connection: Connection) => {
       if (!connection.source || !connection.target) return;
+      const srcNode = nodes.find((n) => n.id === connection.source);
+      const tgtNode = nodes.find((n) => n.id === connection.target);
+      if (srcNode && tgtNode) {
+        const allowed = ALLOWED_TARGETS[srcNode.data.componentType] ?? [];
+        if (!allowed.includes(tgtNode.data.componentType)) {
+          setErrorMsg(
+            `Unsupported connection: ${srcNode.data.label} cannot connect to ${tgtNode.data.label}. Valid targets: ${
+              allowed.length ? allowed.join(", ") : "none (terminal component)"
+            }.`
+          );
+          return;
+        }
+      }
+      setErrorMsg(null);
       pushHistory(nodes, edges);
+      const isAsyncTarget =
+        tgtNode?.data.componentType === "message_queue" ||
+        srcNode?.data.componentType === "message_queue";
       const newEdge: InfraEdge = styleEdge({
         id: `e-${Date.now().toString(36).slice(-5)}`,
         source: connection.source,
         target: connection.target,
-        data: { kind: "sync" },
+        data: { kind: isAsyncTarget ? "async" : "sync" },
       });
       setEdges((eds) => addEdge(newEdge, eds) as InfraEdge[]);
     },
@@ -333,36 +386,14 @@ function DesignerInner() {
       return;
     }
     if (!validation.isDesignValid) {
-      setErrorMsg("Fix validation errors before saving.");
+      setErrorMsg("Fix configuration or topology validation errors before saving.");
       return;
     }
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const positions: Record<string, { x: number; y: number }> = {};
-      const apiNodes = nodes.map((n) => {
-        positions[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
-        const base: Record<string, unknown> = {
-          id: n.id,
-          type: n.data.componentType,
-          ...n.data.config,
-        };
-        if (
-          n.data.componentType !== "traffic_source" &&
-          n.data.componentType !== "app_server" &&
-          n.data.componentType !== "database"
-        ) {
-          base.label = n.data.label;
-        }
-        return base;
-      });
-      const apiEdges = edges.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        kind: e.data?.kind ?? "sync",
-      }));
+      const { apiNodes, apiEdges, positions } = buildApiPayload();
       const saved = await api.createArchitecture(projectId, {
         name: `Architecture v${versions.length + 1}`,
         nodes: apiNodes,
@@ -382,33 +413,40 @@ function DesignerInner() {
     } finally {
       setSaving(false);
     }
-  }, [edges, nodes, projectId, validation.isDesignValid, versions.length]);
+  }, [buildApiPayload, projectId, validation.isDesignValid, versions.length]);
 
   const handleRunSimulation = useCallback(async () => {
     if (!projectId) {
       setErrorMsg("Open a project to run simulations.");
       return;
     }
-    if (!validation.isExecutableSlice) {
-      setErrorMsg("Current simulation engine executes only the 3-node vertical slice.");
+    if (runningSim) return;
+    if (!validation.isDesignValid || !validation.isExecutableSlice) {
+      setErrorMsg("Fix configuration and topology validation errors before simulating.");
       return;
     }
+    const dur = Number(simDurationS);
+    const warmup = Number(simWarmupS || "0");
+    const drain = Number(simDrainS || "0");
+    const seedVal = Number(simSeed);
+    const repsVal = Number(simReps);
+    if (!Number.isFinite(dur) || dur <= 0 || !Number.isInteger(seedVal) || seedVal < 0 || !Number.isInteger(repsVal) || repsVal < 1 || repsVal > 20) {
+      setErrorMsg("Invalid simulation settings: duration > 0, seed >= 0, replications 1–20.");
+      return;
+    }
+
     setRunningSim(true);
     setErrorMsg(null);
+    const idemKey =
+      simIdempotencyRef.current ??
+      (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `sim-${Date.now()}`);
+    simIdempotencyRef.current = idemKey;
     try {
       let verId = activeVersionId;
       if (dirty || !verId) {
-        const positions: Record<string, { x: number; y: number }> = {};
-        const apiNodes = nodes.map((n) => {
-          positions[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
-          return { id: n.id, type: n.data.componentType, ...n.data.config };
-        });
-        const apiEdges = edges.map((e) => ({
-          id: e.id,
-          source: e.source,
-          target: e.target,
-          kind: e.data?.kind ?? "sync",
-        }));
+        const { apiNodes, apiEdges, positions } = buildApiPayload();
         const saved = await api.createArchitecture(projectId, {
           name: `Architecture v${versions.length + 1}`,
           nodes: apiNodes,
@@ -422,21 +460,41 @@ function DesignerInner() {
       }
       const scen = await api.createScenario(projectId, {
         architectureVersionId: verId,
-        name: "Quick 5s Run (seed 42)",
-        durationS: 5.0,
-        seed: 42,
+        name: `Run ${dur}s (seed ${seedVal})`,
+        durationS: dur,
+        warmupS: warmup,
+        drainS: drain,
+        seed: seedVal,
       });
-      await api.submitExperiment(projectId, {
+      const sub = await api.submitExperiment(projectId, {
         architectureVersionId: verId,
         scenarioVersionId: scen.id,
+        replications: repsVal,
+        idempotencyKey: idemKey,
       });
-      navigate(`/projects/${projectId}`);
+      simIdempotencyRef.current = null;
+      navigate(`/projects/${projectId}?experiment=${sub.experiment.id}`);
     } catch (err) {
       setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to submit simulation.");
     } finally {
       setRunningSim(false);
     }
-  }, [activeVersionId, dirty, edges, navigate, nodes, projectId, validation.isExecutableSlice, versions.length]);
+  }, [
+    activeVersionId,
+    buildApiPayload,
+    dirty,
+    navigate,
+    projectId,
+    runningSim,
+    simDrainS,
+    simDurationS,
+    simReps,
+    simSeed,
+    simWarmupS,
+    validation.isDesignValid,
+    validation.isExecutableSlice,
+    versions.length,
+  ]);
 
   const handleExportJson = useCallback(() => {
     const payload = JSON.stringify({ nodes, edges }, null, 2);
@@ -584,11 +642,20 @@ function DesignerInner() {
                 ? `Draft saved (rev ${draftRevision ?? 1})`
                 : draftStatus === "recovered"
                 ? `Draft recovered (rev ${draftRevision ?? 1})`
+                : draftStatus === "error"
+                ? "Autosave failed (unsaved work kept)"
                 : "Draft conflict"}
             </span>
           )}
+          {!validation.isDesignValid && (
+            <span className="rounded border border-[#F87171]/50 bg-[#F87171]/10 px-2 py-0.5 font-mono text-[11px] text-[#F87171]">
+              Invalid configuration ({validation.issues.length})
+            </span>
+          )}
           {errorMsg && (
-            <span className="font-mono text-[11px] text-[#F87171]">{errorMsg}</span>
+            <span role="alert" className="font-mono text-[11px] text-[#F87171]">
+              {errorMsg}
+            </span>
           )}
         </div>
 
@@ -674,8 +741,22 @@ function DesignerInner() {
               </button>
               <button
                 type="button"
+                onClick={() => setSimSettingsOpen((o) => !o)}
+                aria-expanded={simSettingsOpen}
+                aria-label="Simulation settings"
+                className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium transition-colors ${
+                  simSettingsOpen
+                    ? "border-[#66E3C4] bg-[#66E3C4]/10 text-[#66E3C4]"
+                    : "border-[#2A3240] bg-[#090B10] text-[#8B95A7] hover:text-[#F1F5F9]"
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.5} />
+                Sim Settings
+              </button>
+              <button
+                type="button"
                 onClick={handleRunSimulation}
-                disabled={runningSim || !validation.isExecutableSlice}
+                disabled={runningSim || !validation.isDesignValid || !validation.isExecutableSlice}
                 className="inline-flex items-center gap-1.5 rounded bg-[#66E3C4] px-2.5 py-1 text-xs font-medium text-[#090B10] hover:bg-[#52D1B2] disabled:opacity-40"
               >
                 <Play className="h-3.5 w-3.5" strokeWidth={2} />
@@ -683,6 +764,21 @@ function DesignerInner() {
               </button>
             </>
           )}
+
+          <button
+            type="button"
+            onClick={() => setGuideOpen((o) => !o)}
+            aria-expanded={guideOpen}
+            aria-label="Designer Guide"
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium transition-colors ${
+              guideOpen
+                ? "border-[#818CF8] bg-[#818CF8]/10 text-[#818CF8]"
+                : "border-[#2A3240] bg-[#090B10] text-[#8B95A7] hover:text-[#F1F5F9]"
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" strokeWidth={1.5} />
+            Guide
+          </button>
 
           <button
             type="button"
@@ -701,6 +797,220 @@ function DesignerInner() {
           </button>
         </div>
       </div>
+
+      {!projectId && (
+        <div className="border-b border-[#818CF8]/30 bg-[#818CF8]/10 px-4 py-2 text-xs text-[#CBD5E1] flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong className="text-[#F1F5F9]">Generic Sandbox:</strong> Experiment freely here, or open a project from{" "}
+            <Link to="/" className="underline text-[#66E3C4]">
+              Projects
+            </Link>{" "}
+            and click <strong>Designer</strong> to save immutable versions and run simulations.
+          </span>
+        </div>
+      )}
+
+      {projectId && draftConflict && (
+        <div
+          role="alert"
+          className="border-b border-[#FBBF24]/40 bg-[#FBBF24]/10 px-4 py-2 text-xs text-[#F1F5F9] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            <strong>Draft revision conflict:</strong> Another session updated the saved draft. Your local edits are preserved.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                const resp = await api.getDraft(projectId);
+                if (resp.draft) {
+                  setDraftRevision(resp.draft.revision);
+                  setDraftConflict(false);
+                  setDraftStatus("recovered");
+                  setDirty(false);
+                  setStatusMsg(`Reloaded server draft rev ${resp.draft.revision}`);
+                  const d = resp.draft;
+                  setNodes(
+                    d.nodes.map((raw, idx) => {
+                      const n = raw as Record<string, unknown>;
+                      const id = String(n.id ?? `node-${idx}`);
+                      const type = (n.type as ComponentType) ?? "app_server";
+                      const pos = d.positions?.[id] ?? { x: 80 + idx * 260, y: 180 };
+                      const { id: _id, type: _type, label, ...rest } = n;
+                      const catalogMeta = COMPONENT_CATALOG.find((c) => c.type === type);
+                      return {
+                        id,
+                        type: "infra",
+                        position: { x: pos.x ?? 80 + idx * 260, y: pos.y ?? 180 },
+                        data: {
+                          componentType: type,
+                          label: typeof label === "string" ? label : catalogMeta?.label ?? type,
+                          config: rest,
+                        },
+                      };
+                    })
+                  );
+                  setEdges(
+                    d.edges.map((raw) => {
+                      const e = raw as Record<string, unknown>;
+                      return styleEdge({
+                        id: String(e.id),
+                        source: String(e.source),
+                        target: String(e.target),
+                        data: { kind: e.kind === "async" ? "async" : "sync" },
+                      });
+                    })
+                  );
+                }
+              }}
+              className="rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1 text-[11px] font-medium text-[#F1F5F9] hover:border-[#66E3C4]"
+            >
+              Reload Server Draft
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const latest = await api.getDraft(projectId);
+                const serverRev = latest.draft?.revision ?? 0;
+                const { apiNodes, apiEdges, positions } = buildApiPayload();
+                const saved = await api.saveDraft(projectId, {
+                  name: `${project?.name ?? "Architecture"} Draft`,
+                  nodes: apiNodes,
+                  edges: apiEdges,
+                  positions,
+                  baseVersionId: activeVersionId || null,
+                  expectedRevision: serverRev,
+                });
+                setDraftRevision(saved.draft.revision);
+                setDraftConflict(false);
+                setDraftStatus("saved");
+                setDirty(false);
+              }}
+              className="rounded border border-[#FBBF24]/60 bg-[#FBBF24]/20 px-2.5 py-1 text-[11px] font-medium text-[#FBBF24] hover:bg-[#FBBF24]/30"
+            >
+              Keep My Edits &amp; Overwrite
+            </button>
+          </div>
+        </div>
+      )}
+
+      {projectId && simSettingsOpen && (
+        <div className="border-b border-[#2A3240] bg-[#0F141D] px-4 py-2.5 flex flex-wrap items-end gap-3 text-xs">
+          <div>
+            <label htmlFor="des-sim-dur" className="block text-[10px] text-[#8B95A7] mb-0.5">
+              Duration (s)
+            </label>
+            <input
+              id="des-sim-dur"
+              type="number"
+              step="0.5"
+              min="0.5"
+              value={simDurationS}
+              onChange={(e) => setSimDurationS(e.target.value)}
+              className="w-20 rounded border border-[#2A3240] bg-[#090B10] px-2 py-1 font-mono text-xs text-[#F1F5F9]"
+            />
+          </div>
+          <div>
+            <label htmlFor="des-sim-warmup" className="block text-[10px] text-[#8B95A7] mb-0.5">
+              Warm-up (s)
+            </label>
+            <input
+              id="des-sim-warmup"
+              type="number"
+              step="0.5"
+              min="0"
+              value={simWarmupS}
+              onChange={(e) => setSimWarmupS(e.target.value)}
+              className="w-20 rounded border border-[#2A3240] bg-[#090B10] px-2 py-1 font-mono text-xs text-[#F1F5F9]"
+            />
+          </div>
+          <div>
+            <label htmlFor="des-sim-drain" className="block text-[10px] text-[#8B95A7] mb-0.5">
+              Drain (s)
+            </label>
+            <input
+              id="des-sim-drain"
+              type="number"
+              step="0.5"
+              min="0"
+              value={simDrainS}
+              onChange={(e) => setSimDrainS(e.target.value)}
+              className="w-20 rounded border border-[#2A3240] bg-[#090B10] px-2 py-1 font-mono text-xs text-[#F1F5F9]"
+            />
+          </div>
+          <div>
+            <label htmlFor="des-sim-seed" className="block text-[10px] text-[#8B95A7] mb-0.5">
+              Seed
+            </label>
+            <input
+              id="des-sim-seed"
+              type="number"
+              min="0"
+              value={simSeed}
+              onChange={(e) => setSimSeed(e.target.value)}
+              className="w-20 rounded border border-[#2A3240] bg-[#090B10] px-2 py-1 font-mono text-xs text-[#F1F5F9]"
+            />
+          </div>
+          <div>
+            <label htmlFor="des-sim-reps" className="block text-[10px] text-[#8B95A7] mb-0.5">
+              Reps (1–20)
+            </label>
+            <input
+              id="des-sim-reps"
+              type="number"
+              min="1"
+              max="20"
+              value={simReps}
+              onChange={(e) => setSimReps(e.target.value)}
+              className="w-20 rounded border border-[#2A3240] bg-[#090B10] px-2 py-1 font-mono text-xs text-[#F1F5F9]"
+            />
+          </div>
+          <span className="text-[11px] text-[#8B95A7]">
+            For Chaos failure injection, open{" "}
+            <Link to={`/projects/${projectId}?arch=${activeVersionId}`} className="underline text-[#66E3C4]">
+              Mission Control
+            </Link>
+            .
+          </span>
+        </div>
+      )}
+
+      {guideOpen && (
+        <section
+          aria-label="About this Designer"
+          className="border-b border-[#2A3240] bg-[#0F141D] px-4 py-3 text-xs space-y-2.5 max-h-64 overflow-y-auto"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold text-[#F1F5F9]">About this Designer — 7 Components &amp; Rules</h2>
+            <button
+              type="button"
+              onClick={() => setGuideOpen(false)}
+              className="text-[11px] text-[#8B95A7] hover:text-[#F1F5F9]"
+            >
+              Close
+            </button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {Object.values(COMPONENT_HELP).map((comp) => (
+              <div key={comp.type} className="rounded border border-[#2A3240] bg-[#141923] p-2">
+                <div className="font-medium text-[#66E3C4]">{comp.title}</div>
+                <p className="mt-0.5 text-[11px] text-[#CBD5E1]">{comp.summary}</p>
+                <p className="mt-1 font-mono text-[10px] text-[#8B95A7]">
+                  Targets: {comp.allowedTargets.length ? comp.allowedTargets.join(", ") : "Terminal tier"}
+                </p>
+              </div>
+            ))}
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {DESIGNER_CONCEPTS_HELP.map((c) => (
+              <div key={c.key} className="rounded border border-[#2A3240] bg-[#141923] p-2">
+                <div className="font-medium text-[#F1F5F9]">{c.label}</div>
+                <p className="mt-0.5 text-[11px] text-[#8B95A7]">{c.details}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Main 3-Pane Designer */}
       <div className="flex flex-1 min-h-0">

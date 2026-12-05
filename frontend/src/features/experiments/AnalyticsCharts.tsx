@@ -11,6 +11,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { InfoPopover } from "../../components/InfoPopover";
+import { ANALYTICS_HELP } from "../help/helpRegistry";
 import type { SimulationResultMetrics } from "../../api/types";
 
 interface AnalyticsChartsProps {
@@ -32,19 +34,41 @@ export function AnalyticsCharts({ result }: AnalyticsChartsProps) {
   }));
 
   const rep = result.replication_summary;
+  const overloaded = result.rejected > 0 || result.failed > 0 || result.timed_out > 0;
 
   return (
     <div className="space-y-4">
+      {overloaded && (
+        <div className="rounded border border-[#FBBF24]/40 bg-[#FBBF24]/10 px-3 py-2 text-xs text-[#F1F5F9]">
+          <strong className="text-[#FBBF24]">Simulation completed — Infrastructure overloaded:</strong>{" "}
+          The simulation job succeeded, but the modeled topology experienced{" "}
+          <span className="font-mono">{result.rejected}</span> rejections,{" "}
+          <span className="font-mono">{result.failed}</span> failures, and{" "}
+          <span className="font-mono">{result.timed_out}</span> timeouts.
+        </div>
+      )}
       {/* Top KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="rounded border border-[#2A3240] bg-[#141923] p-3">
-          <div className="text-[11px] text-[#8B95A7]">Throughput</div>
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[#8B95A7]">
+            <span>Throughput</span>
+            <InfoPopover label="Throughput help" title={ANALYTICS_HELP.throughput.label}>
+              <p>{ANALYTICS_HELP.throughput.summary}</p>
+              <p className="text-[#8B95A7]">{ANALYTICS_HELP.throughput.details}</p>
+            </InfoPopover>
+          </div>
           <div className="mt-1 font-mono text-lg font-semibold text-[#F1F5F9] tabular-nums">
             {result.throughput_rps.toFixed(2)} <span className="text-xs text-[#8B95A7]">req/s</span>
           </div>
         </div>
         <div className="rounded border border-[#2A3240] bg-[#141923] p-3">
-          <div className="text-[11px] text-[#8B95A7]">Mean / P95 Latency</div>
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[#8B95A7]">
+            <span>Mean / P95 Latency</span>
+            <InfoPopover label="Latency help" title={ANALYTICS_HELP.latency.label}>
+              <p>{ANALYTICS_HELP.latency.summary}</p>
+              <p className="text-[#8B95A7]">{ANALYTICS_HELP.latency.details}</p>
+            </InfoPopover>
+          </div>
           <div className="mt-1 font-mono text-lg font-semibold text-[#66E3C4] tabular-nums">
             {result.mean_latency_s !== null ? `${(result.mean_latency_s * 1000).toFixed(1)}` : "N/A"}
             <span className="text-xs text-[#8B95A7]">
@@ -54,13 +78,25 @@ export function AnalyticsCharts({ result }: AnalyticsChartsProps) {
           </div>
         </div>
         <div className="rounded border border-[#2A3240] bg-[#141923] p-3">
-          <div className="text-[11px] text-[#8B95A7]">Success / Generated</div>
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[#8B95A7]">
+            <span>Success / Generated</span>
+            <InfoPopover label="Outcomes help" title={ANALYTICS_HELP.outcomes.label}>
+              <p>{ANALYTICS_HELP.outcomes.summary}</p>
+              <p className="text-[#8B95A7]">{ANALYTICS_HELP.outcomes.details}</p>
+            </InfoPopover>
+          </div>
           <div className="mt-1 font-mono text-lg font-semibold text-[#F1F5F9] tabular-nums">
             {result.successful} <span className="text-xs text-[#8B95A7]">/ {result.generated}</span>
           </div>
         </div>
         <div className="rounded border border-[#2A3240] bg-[#141923] p-3">
-          <div className="text-[11px] text-[#8B95A7]">Rejected / Timed Out / Unfinished</div>
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[#8B95A7]">
+            <span>Rejected / Timed Out / Unfinished</span>
+            <InfoPopover label="Occupancy help" title={ANALYTICS_HELP.occupancy.label}>
+              <p>{ANALYTICS_HELP.occupancy.summary}</p>
+              <p className="text-[#8B95A7]">{ANALYTICS_HELP.occupancy.details}</p>
+            </InfoPopover>
+          </div>
           <div className="mt-1 font-mono text-sm font-semibold text-[#FBBF24] tabular-nums">
             {result.rejected} / {result.timed_out} / {result.unfinished}
           </div>
@@ -71,9 +107,15 @@ export function AnalyticsCharts({ result }: AnalyticsChartsProps) {
       {rep && (
         <div className="rounded border border-[#2A3240] bg-[#141923] p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-medium text-[#F1F5F9]">
-              Statistical Uncertainty (95% Confidence Intervals)
-            </h3>
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-xs font-medium text-[#F1F5F9]">
+                Statistical Uncertainty (95% Confidence Intervals)
+              </h3>
+              <InfoPopover label="Replications help" title={ANALYTICS_HELP.replications.label}>
+                <p>{ANALYTICS_HELP.replications.summary}</p>
+                <p className="text-[#8B95A7]">{ANALYTICS_HELP.replications.details}</p>
+              </InfoPopover>
+            </div>
             <span className="font-mono text-[11px] text-[#8B95A7] tabular-nums">
               n = {rep.num_replications} independent replications
             </span>

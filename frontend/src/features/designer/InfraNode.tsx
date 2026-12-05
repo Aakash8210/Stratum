@@ -56,7 +56,9 @@ export function InfraNodeCard({ data, selected }: NodeProps<InfraNode>) {
       <Handle
         type="target"
         position={Position.Left}
-        className="!h-2.5 !w-2.5 !rounded-full !border !border-[#090B10] !bg-[#8B95A7] transition-transform hover:!scale-125"
+        title="Incoming connection"
+        aria-label={`Incoming handle for ${data.label}`}
+        className="!h-3 !w-3 !rounded-full !border-2 !border-[#090B10] !bg-[#8B95A7] transition-transform hover:!scale-125 hover:!bg-[#66E3C4]"
       />
       <div className="flex items-center justify-between border-b border-[#2A3240] px-3 py-2">
         <div className="flex items-center gap-2">
@@ -85,7 +87,9 @@ export function InfraNodeCard({ data, selected }: NodeProps<InfraNode>) {
       <Handle
         type="source"
         position={Position.Right}
-        className="!h-2.5 !w-2.5 !rounded-full !border !border-[#090B10] !bg-[#66E3C4] transition-transform hover:!scale-125"
+        title="Outgoing connection (drag to downstream node)"
+        aria-label={`Outgoing handle for ${data.label}`}
+        className="!h-3 !w-3 !rounded-full !border-2 !border-[#090B10] !bg-[#66E3C4] transition-transform hover:!scale-125"
       />
     </m.div>
   );

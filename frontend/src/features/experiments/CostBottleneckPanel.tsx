@@ -1,18 +1,131 @@
-import { AlertTriangle, CheckCircle2, Cpu, DollarSign, ShieldAlert } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Cpu, DollarSign, ShieldAlert, Wrench } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api, ApiClientError } from "../../api/client";
+import { InfoPopover } from "../../components/InfoPopover";
+import { ANALYTICS_HELP } from "../help/helpRegistry";
 import { STRATUM_TRANSITIONS } from "../../styles/motion";
-import type { BottleneckFinding, CostEstimateResult, SimulationResultMetrics } from "../../api/types";
+import type {
+  ArchitectureVersion,
+  BottleneckFinding,
+  CandidateChange,
+  CostEstimateResult,
+  SimulationResultMetrics,
+} from "../../api/types";
 
 interface CostBottleneckPanelProps {
   cost?: CostEstimateResult;
   bottlenecks?: BottleneckFinding[];
   result?: SimulationResultMetrics;
+  projectId?: string;
+  architecture?: ArchitectureVersion | null;
+  onAppliedVersion?: (saved: ArchitectureVersion) => void;
 }
 
-export function CostBottleneckPanel({ cost, bottlenecks, result }: CostBottleneckPanelProps) {
+export function CostBottleneckPanel({
+  cost,
+  bottlenecks,
+  result,
+  projectId,
+  architecture,
+  onAppliedVersion,
+}: CostBottleneckPanelProps) {
+  const navigate = useNavigate();
   const [insightTab, setInsightTab] = useState<"performance" | "reliability" | "cost">("performance");
+  const [reviewCandidate, setReviewCandidate] = useState<CandidateChange | null>(null);
+  const [editedValue, setEditedValue] = useState<string>("");
+  const [applying, setApplying] = useState(false);
+  const [applyMsg, setApplyMsg] = useState<string | null>(null);
+  const [applyErr, setApplyErr] = useState<string | null>(null);
+
   if (!cost && !bottlenecks && !result) return null;
+
+  const openReview = (cand: CandidateChange) => {
+    setReviewCandidate(cand);
+    setEditedValue(String(cand.proposed_value));
+    setApplyErr(null);
+    setApplyMsg(null);
+  };
+
+  const buildModifiedNodes = (cand: CandidateChange, rawVal: string): Record<string, unknown>[] => {
+    if (!architecture) return [];
+    const parsed: number | string =
+      typeof cand.current_value === "number" ? Number(rawVal) : rawVal.trim();
+    if (typeof cand.current_value === "number" && (!Number.isFinite(parsed as number) || (parsed as number) < 0)) {
+      throw new Error("Enter a valid non-negative number.");
+    }
+    if (
+      (cand.parameter === "capacity" || cand.parameter === "queue_capacity") &&
+      typeof parsed === "number" &&
+      !Number.isInteger(parsed)
+    ) {
+      throw new Error(`${cand.parameter} must be a whole integer.`);
+    }
+    if (cand.parameter === "capacity" && typeof parsed === "number" && parsed < 1) {
+      throw new Error("capacity must be >= 1.");
+    }
+    return architecture.nodes.map((n) =>
+      n.id === cand.target_node_id ? { ...n, [cand.parameter]: parsed } : { ...n }
+    );
+  };
+
+  const handleApplyToDraft = async () => {
+    if (!projectId || !architecture || !reviewCandidate) return;
+    setApplying(true);
+    setApplyErr(null);
+    try {
+      const updatedNodes = buildModifiedNodes(reviewCandidate, editedValue);
+      await api.saveDraft(projectId, {
+        name: `${architecture.name} (Modified Draft)`,
+        nodes: updatedNodes,
+        edges: architecture.edges,
+        positions: architecture.positions ?? {},
+        baseVersionId: architecture.id,
+      });
+      setReviewCandidate(null);
+      navigate(`/projects/${projectId}/designer`);
+    } catch (err) {
+      setApplyErr(
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+          ? err.message
+          : "Failed to save draft."
+      );
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleSaveAsNewVersion = async () => {
+    if (!projectId || !architecture || !reviewCandidate) return;
+    setApplying(true);
+    setApplyErr(null);
+    try {
+      const updatedNodes = buildModifiedNodes(reviewCandidate, editedValue);
+      const saved = await api.createArchitecture(projectId, {
+        name: `v${architecture.version} + ${reviewCandidate.target_node_id}.${reviewCandidate.parameter}=${editedValue}`,
+        nodes: updatedNodes,
+        edges: architecture.edges,
+        positions: architecture.positions ?? {},
+        requestTimeoutS: architecture.requestTimeoutS,
+      });
+      setReviewCandidate(null);
+      setApplyMsg(`Created Architecture v${saved.version}. Select it above to re-simulate and compare.`);
+      onAppliedVersion?.(saved);
+    } catch (err) {
+      setApplyErr(
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+          ? err.message
+          : "Failed to save architecture version."
+      );
+    } finally {
+      setApplying(false);
+    }
+  };
 
   const successPct =
     result && result.generated > 0 ? ((result.successful / result.generated) * 100).toFixed(2) : null;
@@ -182,8 +295,12 @@ export function CostBottleneckPanel({ cost, bottlenecks, result }: CostBottlenec
             <div className="flex items-center gap-2">
               <DollarSign className="h-4 w-4 text-[#66E3C4]" strokeWidth={1.5} />
               <h3 className="text-xs font-medium text-[#F1F5F9]">
-                Infrastructure Cost Estimate ({cost.currency} · {cost.monthly_hours}h/mo)
+                Hypothetical Infrastructure Cost Estimate ({cost.currency} · {cost.monthly_hours}h/mo)
               </h3>
+              <InfoPopover label="Cost estimate help" title={ANALYTICS_HELP.cost.label}>
+                <p>{ANALYTICS_HELP.cost.summary}</p>
+                <p className="text-[#8B95A7]">{ANALYTICS_HELP.cost.details}</p>
+              </InfoPopover>
             </div>
             <span className="font-mono text-[10px] text-[#8B95A7]">
               {cost.source} · {cost.effective_date}
@@ -305,7 +422,17 @@ export function CostBottleneckPanel({ cost, bottlenecks, result }: CostBottlenec
                       {b.severity}
                     </span>
                   </div>
-                  <p className="text-xs text-[#8B95A7]">{b.explanation}</p>
+                  <p className="text-xs text-[#CBD5E1]">{b.explanation}</p>
+                  {b.trigger_reason && (
+                    <p className="text-[11px] text-[#8B95A7]">
+                      <strong className="text-[#F1F5F9]">Trigger:</strong> {b.trigger_reason}
+                    </p>
+                  )}
+                  {b.impact && (
+                    <p className="text-[11px] text-[#8B95A7]">
+                      <strong className="text-[#F1F5F9]">Impact:</strong> {b.impact}
+                    </p>
+                  )}
                   <div className="flex flex-wrap gap-2 font-mono text-[10px] text-[#F1F5F9]">
                     {Object.entries(b.supporting_metrics).map(([k, v]) => (
                       <span key={k} className="rounded border border-[#2A3240] bg-[#090B10] px-1.5 py-0.5">
@@ -313,14 +440,128 @@ export function CostBottleneckPanel({ cost, bottlenecks, result }: CostBottlenec
                       </span>
                     ))}
                   </div>
-                  <ul className="list-disc pl-4 text-xs text-[#F1F5F9] space-y-0.5">
-                    {b.recommendations.map((rec, rIdx) => (
-                      <li key={rIdx}>{rec}</li>
-                    ))}
-                  </ul>
+
+                  {b.candidate_changes && b.candidate_changes.length > 0 ? (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-[#8B95A7]">
+                        Heuristic Candidate Actions (Priority Order)
+                      </div>
+                      {b.candidate_changes.map((cand) => (
+                        <div
+                          key={`${cand.target_node_id}-${cand.parameter}-${cand.priority}`}
+                          className="rounded border border-[#2A3240] bg-[#090B10] p-2 text-[11px] space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono text-[#F1F5F9]">
+                              P{cand.priority}: {cand.target_node_id}.{cand.parameter}:{" "}
+                              <span className="text-[#8B95A7]">{String(cand.current_value)}</span> →{" "}
+                              <span className="text-[#66E3C4]">{String(cand.proposed_value)}</span>
+                            </span>
+                            {projectId && architecture && (
+                              <button
+                                type="button"
+                                onClick={() => openReview(cand)}
+                                className="inline-flex items-center gap-1 rounded border border-[#66E3C4]/50 bg-[#66E3C4]/10 px-2 py-0.5 font-mono text-[10px] text-[#66E3C4] hover:bg-[#66E3C4]/20"
+                              >
+                                <Wrench className="h-3 w-3" />
+                                Review &amp; Apply
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[#CBD5E1]">{cand.rationale}</p>
+                          <p className="text-[#8B95A7]">
+                            <strong className="text-[#F1F5F9]">Effect:</strong> {cand.expected_effect}{" "}
+                            <strong className="text-[#FBBF24]">Trade-off:</strong> {cand.trade_off}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <ul className="list-disc pl-4 text-xs text-[#F1F5F9] space-y-0.5">
+                      {b.recommendations.map((rec, rIdx) => (
+                        <li key={rIdx}>{rec}</li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {b.validation_step && (
+                    <p className="text-[11px] text-[#8B95A7]">
+                      <strong className="text-[#66E3C4]">Validate:</strong> {b.validation_step}
+                    </p>
+                  )}
                   <p className="text-[10px] text-[#8B95A7] italic">{b.limitations}</p>
                 </div>
               ))}
+            </div>
+          )}
+
+          {applyMsg && (
+            <div className="rounded border border-[#34D399]/40 bg-[#34D399]/10 px-3 py-2 text-xs text-[#34D399]">
+              {applyMsg}
+            </div>
+          )}
+
+          {reviewCandidate && (
+            <div
+              role="dialog"
+              aria-label="Review Suggested Change"
+              className="rounded border border-[#66E3C4]/50 bg-[#090B10] p-3 space-y-2.5 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#F1F5F9]">
+                  Review Change: {reviewCandidate.target_node_id}.{reviewCandidate.parameter}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReviewCandidate(null)}
+                  className="text-[11px] text-[#8B95A7] hover:text-[#F1F5F9]"
+                >
+                  Reject / Cancel
+                </button>
+              </div>
+              <p className="text-[11px] text-[#8B95A7]">{reviewCandidate.rationale}</p>
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <span className="block text-[10px] font-mono text-[#8B95A7]">Current</span>
+                  <span className="font-mono text-[#F1F5F9]">{String(reviewCandidate.current_value)}</span>
+                </div>
+                <div>
+                  <label htmlFor="review-prop-val" className="block text-[10px] font-mono text-[#8B95A7]">
+                    Proposed Value
+                  </label>
+                  <input
+                    id="review-prop-val"
+                    type="text"
+                    value={editedValue}
+                    onChange={(e) => setEditedValue(e.target.value)}
+                    className="w-36 rounded border border-[#2A3240] bg-[#141923] px-2 py-1 font-mono text-xs text-[#66E3C4]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={applying}
+                  onClick={handleApplyToDraft}
+                  className="rounded border border-[#2A3240] bg-[#1B2230] px-2.5 py-1 text-[11px] font-medium text-[#F1F5F9] hover:border-[#66E3C4] disabled:opacity-40"
+                >
+                  Apply to New Draft
+                </button>
+                <button
+                  type="button"
+                  disabled={applying}
+                  onClick={handleSaveAsNewVersion}
+                  className="rounded bg-[#66E3C4] px-2.5 py-1 text-[11px] font-medium text-[#090B10] hover:bg-[#52D1B2] disabled:opacity-40"
+                >
+                  Save as New Version
+                </button>
+              </div>
+              {applyErr && (
+                <p role="alert" className="text-[11px] text-[#F87171]">
+                  {applyErr}
+                </p>
+              )}
+              <p className="text-[10px] text-[#8B95A7]">
+                Original architecture version remains immutable. Re-simulate after saving to verify measured changes.
+              </p>
             </div>
           )}
         </div>

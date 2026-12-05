@@ -49,9 +49,12 @@ export interface ScenarioVersion {
   version: number;
   name: string;
   durationS: number;
+  warmupS?: number;
+  drainS?: number;
   seed: number;
   rateRpsOverride: number | null;
   requestTimeoutSOverride: number | null;
+  failureEvents?: FailureEventSpec[];
   schemaVersion: string;
   inputHash: string;
   createdAt: string;
@@ -200,6 +203,17 @@ export interface CostEstimateResult {
   components: ComponentCostBreakdown[];
 }
 
+export interface CandidateChange {
+  priority: number;
+  target_node_id: string;
+  parameter: string;
+  current_value: number | string;
+  proposed_value: number | string;
+  rationale: string;
+  expected_effect: string;
+  trade_off: string;
+}
+
 export interface BottleneckFinding {
   component_id: string;
   component_type: string;
@@ -208,7 +222,11 @@ export interface BottleneckFinding {
   title: string;
   supporting_metrics: Record<string, number | string>;
   explanation: string;
+  trigger_reason?: string;
+  impact?: string;
+  validation_step?: string;
   recommendations: string[];
+  candidate_changes?: CandidateChange[];
   limitations: string;
 }
 

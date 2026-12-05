@@ -1,4 +1,7 @@
+import { useEffect, useState } from "react";
 import { Copy, Trash2, X } from "lucide-react";
+import { InfoPopover } from "../../components/InfoPopover";
+import { COMPONENT_HELP, type FieldHelpSpec } from "../help/helpRegistry";
 import { COMPONENT_CATALOG, type InfraEdge, type InfraNode } from "./catalog";
 
 interface InspectorPanelProps {
@@ -10,6 +13,143 @@ interface InspectorPanelProps {
   onUpdateEdgeKind: (id: string, kind: "sync" | "async") => void;
   onDeleteEdge: (id: string) => void;
   onClose: () => void;
+}
+
+interface NumericFieldRule {
+  integer?: boolean;
+  min?: number;
+  exclusiveMin?: number;
+  max?: number;
+  step?: string;
+}
+
+export function validateNumericField(raw: string, rule: NumericFieldRule): {
+  valid: boolean;
+  value?: number;
+  error?: string;
+} {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return { valid: false, error: "Value is required." };
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) {
+    return { valid: false, error: "Enter a valid number." };
+  }
+  if (rule.integer && !Number.isInteger(num)) {
+    return { valid: false, error: "Must be a whole integer." };
+  }
+  if (rule.exclusiveMin !== undefined && !(num > rule.exclusiveMin)) {
+    return { valid: false, error: `Must be > ${rule.exclusiveMin}.` };
+  }
+  if (rule.min !== undefined && num < rule.min) {
+    return { valid: false, error: `Must be >= ${rule.min}.` };
+  }
+  if (rule.max !== undefined && num > rule.max) {
+    return { valid: false, error: `Must be <= ${rule.max}.` };
+  }
+  return { valid: true, value: num };
+}
+
+function FieldHelpBadge({ spec }: { spec?: FieldHelpSpec }) {
+  if (!spec) return null;
+  return (
+    <InfoPopover label={`Help for ${spec.label}`} title={`${spec.label} (${spec.units})`}>
+      <p>{spec.meaning}</p>
+      <p className="text-[#8B95A7]">
+        <strong className="text-[#F1F5F9]">Range:</strong> {spec.validRange}
+      </p>
+      <p className="text-[#8B95A7]">
+        <strong className="text-[#F1F5F9]">Example:</strong> {spec.example}
+      </p>
+      <p className="text-[#8B95A7]">
+        <strong className="text-[#66E3C4]">↑ Increase:</strong> {spec.whenIncreased}
+      </p>
+      <p className="text-[#8B95A7]">
+        <strong className="text-[#FBBF24]">↓ Decrease:</strong> {spec.whenDecreased}
+      </p>
+      <p className="text-[#8B95A7]">
+        <strong className="text-[#F1F5F9]">Trade-off:</strong> {spec.tradeOffs}
+      </p>
+    </InfoPopover>
+  );
+}
+
+interface NumericConfigFieldProps {
+  id: string;
+  nodeId: string;
+  fieldKey: string;
+  label: string;
+  configValue: unknown;
+  fallback: number;
+  rule: NumericFieldRule;
+  help?: FieldHelpSpec;
+  onCommit: (key: string, val: number | null, errorMsg: string | null) => void;
+}
+
+function NumericConfigField({
+  id,
+  nodeId,
+  fieldKey,
+  label,
+  configValue,
+  fallback,
+  rule,
+  help,
+  onCommit,
+}: NumericConfigFieldProps) {
+  const externalStr = String(configValue ?? fallback);
+  const [raw, setRaw] = useState(externalStr);
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setRaw(String(configValue ?? fallback));
+    }
+  }, [nodeId, configValue, fallback, focused]);
+
+  const check = validateNumericField(raw, rule);
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-1.5">
+        <label htmlFor={id} className="block text-xs text-[#8B95A7]">
+          {label}
+        </label>
+        <FieldHelpBadge spec={help} />
+      </div>
+      <input
+        id={id}
+        type="text"
+        inputMode={rule.integer ? "numeric" : "decimal"}
+        value={raw}
+        aria-invalid={!check.valid}
+        onFocus={() => setFocused(true)}
+        onBlur={() => {
+          setFocused(false);
+          if (check.valid && check.value !== undefined) {
+            setRaw(String(check.value));
+          }
+        }}
+        onChange={(e) => {
+          const next = e.target.value;
+          setRaw(next);
+          const res = validateNumericField(next, rule);
+          onCommit(fieldKey, res.valid ? res.value ?? null : null, res.error ?? null);
+        }}
+        className={`w-full rounded border bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:outline-none ${
+          check.valid
+            ? "border-[#2A3240] focus:border-[#66E3C4]"
+            : "border-[#F87171] focus:border-[#F87171]"
+        }`}
+      />
+      {!check.valid && check.error && (
+        <p role="alert" className="text-[11px] text-[#F87171]">
+          {check.error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function InspectorPanel({
@@ -84,6 +224,11 @@ export function InspectorPanel({
                 Asynchronous
               </button>
             </div>
+            <p className="text-[11px] text-[#8B95A7]">
+              {kind === "sync"
+                ? "Caller holds its slot while waiting for the downstream target."
+                : "Caller enqueues work onto a Message Queue without waiting for completion."}
+            </p>
           </div>
           <button
             type="button"
@@ -100,13 +245,26 @@ export function InspectorPanel({
 
   const node = selectedNode!;
   const meta = COMPONENT_CATALOG.find((c) => c.type === node.data.componentType);
+  const helpSpec = COMPONENT_HELP[node.data.componentType];
   const cfg = node.data.config;
 
-  const setNum = (key: string, val: string) => {
-    const parsed = Number(val);
-    onUpdateNode(node.id, {
-      config: { ...cfg, [key]: Number.isFinite(parsed) ? parsed : 0 },
-    });
+  const handleFieldCommit = (key: string, val: number | null, errorMsg: string | null) => {
+    const prevInvalid = { ...((cfg.__invalidFields ?? {}) as Record<string, string>) };
+    if (errorMsg) {
+      prevInvalid[key] = errorMsg;
+      onUpdateNode(node.id, {
+        config: { ...cfg, __invalidFields: prevInvalid },
+      });
+    } else if (val !== null) {
+      delete prevInvalid[key];
+      const nextCfg: Record<string, unknown> = { ...cfg, [key]: val };
+      if (Object.keys(prevInvalid).length > 0) {
+        nextCfg.__invalidFields = prevInvalid;
+      } else {
+        delete nextCfg.__invalidFields;
+      }
+      onUpdateNode(node.id, { config: nextCfg });
+    }
   };
 
   return (
@@ -130,6 +288,8 @@ export function InspectorPanel({
       </div>
 
       <div className="p-4 space-y-4 flex-1">
+        {helpSpec && <p className="text-[11px] text-[#8B95A7] leading-relaxed">{helpSpec.summary}</p>}
+
         <div className="space-y-1">
           <label htmlFor="node-label" className="block text-xs text-[#8B95A7]">
             Display Name
@@ -144,166 +304,222 @@ export function InspectorPanel({
         </div>
 
         {node.data.componentType === "traffic_source" && (
-          <div className="space-y-1">
-            <label htmlFor="cfg-rate" className="block text-xs text-[#8B95A7]">
-              Arrival Rate (req/s)
-            </label>
-            <input
+          <>
+            <NumericConfigField
               id="cfg-rate"
-              type="number"
-              step="0.5"
-              min="0.1"
-              value={Number(cfg.rate_rps ?? 2)}
-              onChange={(e) => setNum("rate_rps", e.target.value)}
-              className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
+              nodeId={node.id}
+              fieldKey="rate_rps"
+              label="Arrival Rate (req/s)"
+              configValue={cfg.rate_rps}
+              fallback={2}
+              rule={{ exclusiveMin: 0 }}
+              help={helpSpec.fields.rate_rps}
+              onCommit={handleFieldCommit}
             />
-          </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label htmlFor="cfg-src-dist" className="block text-xs text-[#8B95A7]">
+                  Arrival Distribution
+                </label>
+                <FieldHelpBadge spec={helpSpec.fields.distribution} />
+              </div>
+              <select
+                id="cfg-src-dist"
+                value={String(cfg.distribution ?? "constant")}
+                onChange={(e) =>
+                  onUpdateNode(node.id, { config: { ...cfg, distribution: e.target.value } })
+                }
+                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
+              >
+                <option value="constant">Constant</option>
+                <option value="poisson">Poisson</option>
+              </select>
+            </div>
+          </>
         )}
 
         {(node.data.componentType === "app_server" || node.data.componentType === "database") && (
           <>
+            <NumericConfigField
+              id="cfg-cap"
+              nodeId={node.id}
+              fieldKey="capacity"
+              label="Concurrency Capacity (slots)"
+              configValue={cfg.capacity}
+              fallback={1}
+              rule={{ integer: true, min: 1 }}
+              help={helpSpec.fields.capacity}
+              onCommit={handleFieldCommit}
+            />
+            <NumericConfigField
+              id="cfg-qcap"
+              nodeId={node.id}
+              fieldKey="queue_capacity"
+              label="Queue Capacity (requests)"
+              configValue={cfg.queue_capacity}
+              fallback={5}
+              rule={{ integer: true, min: 0 }}
+              help={helpSpec.fields.queue_capacity}
+              onCommit={handleFieldCommit}
+            />
+            <NumericConfigField
+              id="cfg-svc"
+              nodeId={node.id}
+              fieldKey="service_time_s"
+              label="Local Service Time (seconds)"
+              configValue={cfg.service_time_s}
+              fallback={0.1}
+              rule={{ min: 0 }}
+              help={helpSpec.fields.service_time_s}
+              onCommit={handleFieldCommit}
+            />
             <div className="space-y-1">
-              <label htmlFor="cfg-cap" className="block text-xs text-[#8B95A7]">
-                Concurrency Capacity (slots)
-              </label>
-              <input
-                id="cfg-cap"
-                type="number"
-                min="1"
-                value={Number(cfg.capacity ?? 1)}
-                onChange={(e) => setNum("capacity", e.target.value)}
-                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="cfg-qcap" className="block text-xs text-[#8B95A7]">
-                Queue Capacity (requests)
-              </label>
-              <input
-                id="cfg-qcap"
-                type="number"
-                min="0"
-                value={Number(cfg.queue_capacity ?? 5)}
-                onChange={(e) => setNum("queue_capacity", e.target.value)}
-                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="cfg-svc" className="block text-xs text-[#8B95A7]">
-                Local Service Time (seconds)
-              </label>
-              <input
-                id="cfg-svc"
-                type="number"
-                step="0.01"
-                min="0"
-                value={Number(cfg.service_time_s ?? 0.1)}
-                onChange={(e) => setNum("service_time_s", e.target.value)}
-                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
-              />
+              <div className="flex items-center justify-between">
+                <label htmlFor="cfg-svc-dist" className="block text-xs text-[#8B95A7]">
+                  Service Distribution
+                </label>
+                <FieldHelpBadge spec={helpSpec.fields.distribution} />
+              </div>
+              <select
+                id="cfg-svc-dist"
+                value={String(cfg.distribution ?? "fixed")}
+                onChange={(e) =>
+                  onUpdateNode(node.id, { config: { ...cfg, distribution: e.target.value } })
+                }
+                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
+              >
+                <option value="fixed">Fixed</option>
+                <option value="exponential">Exponential</option>
+              </select>
             </div>
           </>
         )}
 
         {node.data.componentType === "load_balancer" && (
-          <div className="space-y-1">
-            <label htmlFor="cfg-strategy" className="block text-xs text-[#8B95A7]">
-              Routing Strategy
-            </label>
-            <select
-              id="cfg-strategy"
-              value={String(cfg.strategy ?? "round_robin")}
-              onChange={(e) =>
-                onUpdateNode(node.id, { config: { ...cfg, strategy: e.target.value } })
-              }
-              className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
-            >
-              <option value="round_robin">Round Robin</option>
-              <option value="weighted_random">Weighted Random</option>
-              <option value="least_outstanding">Least Outstanding</option>
-            </select>
-          </div>
+          <>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label htmlFor="cfg-strategy" className="block text-xs text-[#8B95A7]">
+                  Routing Strategy
+                </label>
+                <FieldHelpBadge spec={helpSpec.fields.strategy} />
+              </div>
+              <select
+                id="cfg-strategy"
+                value={String(cfg.strategy ?? "round_robin")}
+                onChange={(e) =>
+                  onUpdateNode(node.id, { config: { ...cfg, strategy: e.target.value } })
+                }
+                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
+              >
+                <option value="round_robin">Round Robin</option>
+                <option value="weighted_random">Weighted Random</option>
+                <option value="least_outstanding">Least Outstanding</option>
+              </select>
+            </div>
+            <NumericConfigField
+              id="cfg-lbcap"
+              nodeId={node.id}
+              fieldKey="capacity"
+              label="Ingress Concurrency (slots)"
+              configValue={cfg.capacity}
+              fallback={100}
+              rule={{ integer: true, min: 1 }}
+              help={helpSpec.fields.capacity}
+              onCommit={handleFieldCommit}
+            />
+          </>
         )}
 
         {node.data.componentType === "cache" && (
           <>
-            <div className="space-y-1">
-              <label htmlFor="cfg-hit" className="block text-xs text-[#8B95A7]">
-                Hit Probability (0.0 – 1.0)
-              </label>
-              <input
-                id="cfg-hit"
-                type="number"
-                step="0.05"
-                min="0"
-                max="1"
-                value={Number(cfg.hit_probability ?? 0.8)}
-                onChange={(e) => setNum("hit_probability", e.target.value)}
-                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="cfg-lookup" className="block text-xs text-[#8B95A7]">
-                Lookup Time (seconds)
-              </label>
-              <input
-                id="cfg-lookup"
-                type="number"
-                step="0.001"
-                min="0"
-                value={Number(cfg.lookup_time_s ?? 0.005)}
-                onChange={(e) => setNum("lookup_time_s", e.target.value)}
-                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
-              />
-            </div>
+            <NumericConfigField
+              id="cfg-ccap"
+              nodeId={node.id}
+              fieldKey="capacity"
+              label="Concurrency Capacity (slots)"
+              configValue={cfg.capacity}
+              fallback={50}
+              rule={{ integer: true, min: 1 }}
+              help={helpSpec.fields.capacity}
+              onCommit={handleFieldCommit}
+            />
+            <NumericConfigField
+              id="cfg-hit"
+              nodeId={node.id}
+              fieldKey="hit_probability"
+              label="Hit Probability (0.0 – 1.0)"
+              configValue={cfg.hit_probability}
+              fallback={0.8}
+              rule={{ min: 0, max: 1 }}
+              help={helpSpec.fields.hit_probability}
+              onCommit={handleFieldCommit}
+            />
+            <NumericConfigField
+              id="cfg-lookup"
+              nodeId={node.id}
+              fieldKey="lookup_time_s"
+              label="Lookup Time (seconds)"
+              configValue={cfg.lookup_time_s}
+              fallback={0.005}
+              rule={{ min: 0 }}
+              help={helpSpec.fields.lookup_time_s}
+              onCommit={handleFieldCommit}
+            />
           </>
         )}
 
         {node.data.componentType === "message_queue" && (
-          <div className="space-y-1">
-            <label htmlFor="cfg-mqq" className="block text-xs text-[#8B95A7]">
-              Queue Capacity (jobs)
-            </label>
-            <input
+          <>
+            <NumericConfigField
               id="cfg-mqq"
-              type="number"
-              min="1"
-              value={Number(cfg.queue_capacity ?? 500)}
-              onChange={(e) => setNum("queue_capacity", e.target.value)}
-              className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
+              nodeId={node.id}
+              fieldKey="queue_capacity"
+              label="Queue Capacity (jobs)"
+              configValue={cfg.queue_capacity}
+              fallback={500}
+              rule={{ integer: true, min: 1 }}
+              help={helpSpec.fields.queue_capacity}
+              onCommit={handleFieldCommit}
             />
-          </div>
+            <NumericConfigField
+              id="cfg-mqd"
+              nodeId={node.id}
+              fieldKey="enqueue_delay_s"
+              label="Enqueue Delay (seconds)"
+              configValue={cfg.enqueue_delay_s}
+              fallback={0.002}
+              rule={{ min: 0 }}
+              help={helpSpec.fields.enqueue_delay_s}
+              onCommit={handleFieldCommit}
+            />
+          </>
         )}
 
         {node.data.componentType === "background_worker" && (
           <>
-            <div className="space-y-1">
-              <label htmlFor="cfg-wcap" className="block text-xs text-[#8B95A7]">
-                Worker Concurrency (slots)
-              </label>
-              <input
-                id="cfg-wcap"
-                type="number"
-                min="1"
-                value={Number(cfg.capacity ?? 4)}
-                onChange={(e) => setNum("capacity", e.target.value)}
-                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="cfg-wsvc" className="block text-xs text-[#8B95A7]">
-                Job Service Time (seconds)
-              </label>
-              <input
-                id="cfg-wsvc"
-                type="number"
-                step="0.01"
-                min="0"
-                value={Number(cfg.service_time_s ?? 0.25)}
-                onChange={(e) => setNum("service_time_s", e.target.value)}
-                className="w-full rounded border border-[#2A3240] bg-[#090B10] px-2.5 py-1.5 font-mono text-xs text-[#F1F5F9] focus:border-[#66E3C4] focus:outline-none"
-              />
-            </div>
+            <NumericConfigField
+              id="cfg-wcap"
+              nodeId={node.id}
+              fieldKey="capacity"
+              label="Worker Concurrency (slots)"
+              configValue={cfg.capacity}
+              fallback={4}
+              rule={{ integer: true, min: 1 }}
+              help={helpSpec.fields.capacity}
+              onCommit={handleFieldCommit}
+            />
+            <NumericConfigField
+              id="cfg-wsvc"
+              nodeId={node.id}
+              fieldKey="service_time_s"
+              label="Job Service Time (seconds)"
+              configValue={cfg.service_time_s}
+              fallback={0.25}
+              rule={{ min: 0 }}
+              help={helpSpec.fields.service_time_s}
+              onCommit={handleFieldCommit}
+            />
           </>
         )}
       </div>

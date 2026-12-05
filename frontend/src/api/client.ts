@@ -127,6 +127,8 @@ export const api = {
       architectureVersionId: string;
       name: string;
       durationS: number;
+      warmupS?: number;
+      drainS?: number;
       seed: number;
       failureEvents?: FailureEventSpec[];
     }
@@ -141,7 +143,12 @@ export const api = {
   },
   submitExperiment(
     projectId: string,
-    payload: { architectureVersionId: string; scenarioVersionId: string; replications?: number }
+    payload: {
+      architectureVersionId: string;
+      scenarioVersionId: string;
+      replications?: number;
+      idempotencyKey?: string;
+    }
   ): Promise<{ experiment: Experiment }> {
     return request(`/api/v1/projects/${projectId}/experiments`, {
       method: "POST",

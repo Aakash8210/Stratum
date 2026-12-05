@@ -96,3 +96,42 @@ def test_bottleneck_detector_normal_vs_overloaded():
     assert findings[0].component_id == "app"
     assert findings[0].category == "capacity_rejection"
     assert float(findings[0].supporting_metrics["rejected"]) > 0
+    # Structured evidence & candidate changes (backward-compatible fields)
+    assert findings[0].trigger_reason
+    assert findings[0].impact
+    assert findings[0].validation_step
+    assert len(findings[0].candidate_changes) >= 2
+    priorities = [c.priority for c in findings[0].candidate_changes]
+    assert priorities == sorted(priorities)
+    # App server rejection should warn about downstream DB pressure when capacity increases
+    assert any("downstream" in c.trade_off.lower() or "db" in c.trade_off.lower() for c in findings[0].candidate_changes)
+    # Candidate changes include concrete field patches
+    cap_patch = next((c for c in findings[0].candidate_changes if c.parameter == "capacity"), None)
+    assert cap_patch is not None
+    assert cap_patch.current_value == 1
+    assert int(cap_patch.proposed_value) > 1
+
+
+def test_bottleneck_database_utilization_and_serialization():
+    # High-utilization database without rejections still yields structured findings
+    topo = TopologySpec(
+        nodes=[
+            TrafficSourceConfig(id="src", rate_rps=12.0),
+            AppServerConfig(id="app", capacity=10, queue_capacity=20, service_time_s=0.01),
+            DatabaseConfig(id="db", capacity=1, queue_capacity=50, service_time_s=0.1),
+        ],
+        edges=[
+            EdgeSpec(id="e1", source="src", target="app", kind="sync"),
+            EdgeSpec(id="e2", source="app", target="db", kind="sync"),
+        ],
+    )
+    res = run_simulation(topo, SimulationConfig(duration_s=4.0, seed=7))
+    findings = detect_bottlenecks(topo, res)
+    assert len(findings) >= 1
+    db_findings = [f for f in findings if f.component_id == "db"]
+    assert len(db_findings) >= 1
+    dumped = db_findings[0].model_dump(mode="json")
+    assert "trigger_reason" in dumped
+    assert "candidate_changes" in dumped
+    assert isinstance(dumped["candidate_changes"], list)
+    assert len(dumped["candidate_changes"]) >= 1

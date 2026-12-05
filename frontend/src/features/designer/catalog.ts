@@ -92,6 +92,26 @@ export interface ValidationIssue {
   nodeId?: string;
 }
 
+export const ALLOWED_TARGETS: Record<ComponentType, ComponentType[]> = {
+  traffic_source: ["load_balancer", "app_server"],
+  load_balancer: ["app_server"],
+  app_server: ["cache", "database", "message_queue"],
+  cache: ["database"],
+  message_queue: ["background_worker"],
+  background_worker: ["database"],
+  database: [],
+};
+
+export function stripInternalConfig(config: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(config)) {
+    if (!k.startsWith("__") && v !== undefined && v !== null && v !== "") {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
 export function validateDesignerGraph(
   nodes: InfraNode[],
   edges: InfraEdge[]
@@ -125,17 +145,54 @@ export function validateDesignerGraph(
 
   for (const n of nodes) {
     const c = n.data.config;
-    if (n.data.componentType === "traffic_source" && Number(c.rate_rps) <= 0) {
+    const invalidMap = (c.__invalidFields ?? {}) as Record<string, string>;
+    for (const [fieldKey, msg] of Object.entries(invalidMap)) {
+      if (msg) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: ${fieldKey} — ${msg}` });
+      }
+    }
+    if (n.data.componentType === "traffic_source" && !(Number(c.rate_rps) > 0)) {
       issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: rate_rps must be > 0.` });
     }
+    if (n.data.componentType === "load_balancer" && (!Number.isInteger(Number(c.capacity ?? 100)) || Number(c.capacity ?? 100) < 1)) {
+      issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: capacity must be an integer >= 1.` });
+    }
     if (n.data.componentType === "app_server" || n.data.componentType === "database") {
-      if (Number(c.capacity) < 1) {
-        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: capacity must be >= 1.` });
+      if (!Number.isInteger(Number(c.capacity)) || Number(c.capacity) < 1) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: capacity must be an integer >= 1.` });
       }
-      if (Number(c.queue_capacity) < 0) {
-        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: queue_capacity must be >= 0.` });
+      if (!Number.isInteger(Number(c.queue_capacity)) || Number(c.queue_capacity) < 0) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: queue_capacity must be an integer >= 0.` });
       }
-      if (Number(c.service_time_s) < 0) {
+      if (!Number.isFinite(Number(c.service_time_s)) || Number(c.service_time_s) < 0) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: service_time_s must be >= 0.` });
+      }
+    }
+    if (n.data.componentType === "cache") {
+      if (!Number.isInteger(Number(c.capacity ?? 50)) || Number(c.capacity ?? 50) < 1) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: capacity must be an integer >= 1.` });
+      }
+      const hp = Number(c.hit_probability ?? 0.8);
+      if (!Number.isFinite(hp) || hp < 0 || hp > 1) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: hit_probability must be between 0.0 and 1.0.` });
+      }
+      if (!Number.isFinite(Number(c.lookup_time_s ?? 0.005)) || Number(c.lookup_time_s ?? 0.005) < 0) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: lookup_time_s must be >= 0.` });
+      }
+    }
+    if (n.data.componentType === "message_queue") {
+      if (!Number.isInteger(Number(c.queue_capacity ?? 500)) || Number(c.queue_capacity ?? 500) < 1) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: queue_capacity must be an integer >= 1.` });
+      }
+      if (!Number.isFinite(Number(c.enqueue_delay_s ?? 0.002)) || Number(c.enqueue_delay_s ?? 0.002) < 0) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: enqueue_delay_s must be >= 0.` });
+      }
+    }
+    if (n.data.componentType === "background_worker") {
+      if (!Number.isInteger(Number(c.capacity ?? 4)) || Number(c.capacity ?? 4) < 1) {
+        issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: capacity must be an integer >= 1.` });
+      }
+      if (!Number.isFinite(Number(c.service_time_s ?? 0.25)) || Number(c.service_time_s ?? 0.25) < 0) {
         issues.push({ severity: "error", nodeId: n.id, message: `${n.data.label}: service_time_s must be >= 0.` });
       }
     }
@@ -150,29 +207,34 @@ export function validateDesignerGraph(
     });
   }
 
-  const ALLOWED: Record<string, string[]> = {
-    traffic_source: ["load_balancer", "app_server"],
-    load_balancer: ["app_server"],
-    app_server: ["cache", "database", "message_queue"],
-    cache: ["database"],
-    message_queue: ["background_worker"],
-    background_worker: ["database"],
-    database: [],
-  };
-
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const appSyncOutCounts = new Map<string, number>();
   for (const e of edges) {
     const s = nodeMap.get(e.source);
     const t = nodeMap.get(e.target);
     if (s && t) {
-      const allowedTargets = ALLOWED[s.data.componentType] ?? [];
+      const allowedTargets = ALLOWED_TARGETS[s.data.componentType] ?? [];
       if (!allowedTargets.includes(t.data.componentType)) {
         issues.push({
           severity: "error",
           nodeId: s.id,
-          message: `Unsupported connection: ${s.data.label} -> ${t.data.label}.`,
+          message: `Unsupported connection: ${s.data.label} -> ${t.data.label}. Allowed targets: ${
+            allowedTargets.length ? allowedTargets.join(", ") : "none (terminal tier)"
+          }.`,
         });
       }
+      if (s.data.componentType === "app_server" && (e.data?.kind ?? "sync") === "sync") {
+        appSyncOutCounts.set(s.id, (appSyncOutCounts.get(s.id) ?? 0) + 1);
+      }
+    }
+  }
+  for (const [appId, cnt] of appSyncOutCounts.entries()) {
+    if (cnt > 1) {
+      issues.push({
+        severity: "error",
+        nodeId: appId,
+        message: `App Server ${appId} supports at most 1 synchronous dependency edge (found ${cnt}).`,
+      });
     }
   }
 

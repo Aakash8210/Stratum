@@ -11,6 +11,8 @@ import { Activity, Pause, Play, ShieldAlert } from "lucide-react";
 import { m } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { STRATUM_TRANSITIONS } from "../../styles/motion";
+import { InfoPopover } from "../../components/InfoPopover";
+import { ANALYTICS_HELP } from "../help/helpRegistry";
 import type { ArchitectureVersion, SimulationResultMetrics } from "../../api/types";
 
 interface PlaybackHeatmapCanvasProps {
@@ -178,11 +180,17 @@ export function PlaybackHeatmapCanvas({ architecture, result }: PlaybackHeatmapC
     <div className="rounded border border-[#2A3240] bg-[#141923] overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2A3240] px-4 py-2.5">
         <div>
-          <h3 className="text-xs font-medium text-[#F1F5F9]">
-            Live Infrastructure Topology &amp; X-Ray Replay
-          </h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-xs font-medium text-[#F1F5F9]">
+              Live Infrastructure Topology &amp; X-Ray Replay
+            </h3>
+            <InfoPopover label="Replay help" title={ANALYTICS_HELP.replay.label} align="left">
+              <p>{ANALYTICS_HELP.replay.summary}</p>
+              <p className="text-[#8B95A7]">{ANALYTICS_HELP.replay.details}</p>
+            </InfoPopover>
+          </div>
           <p className="text-[11px] text-[#8B95A7]">
-            Aggregated per-bucket edge transfer counts &amp; outage playback (not individual request traces).
+            Aggregated per-bucket simulated traffic counts (req/bucket) &amp; outage playback — not individual packet traces.
           </p>
         </div>
 
